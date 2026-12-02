@@ -1,0 +1,39 @@
+# Environments & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python & virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local SQLite databases
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Node & Frontend builds
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/*
+!.vscode/extensions.json

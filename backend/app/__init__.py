@@ -1,0 +1,1 @@
+"""ShilpVani backend package."""

@@ -1,0 +1,14 @@
+{
+  "name": "shilpvani",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ShilpVani unified full-stack operational console",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm --prefix frontend run build",
+    "start": "node scripts/start.mjs",
+    "lint": "npm --prefix frontend run lint && node scripts/run-backend.mjs -m ruff check backend",
+    "typecheck": "npm --prefix frontend run typecheck",
+    "test": "node scripts/run-backend.mjs -m pytest backend/tests && npm --prefix frontend run test"
+  }
+}

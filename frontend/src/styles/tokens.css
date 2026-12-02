@@ -1,0 +1,63 @@
+/* ShilpVani Obsidian Workshop Console Tokens — Source: docs/Design.md */
+
+:root {
+  /* Surfaces */
+  --surface-canvas: #0b0d11;
+  --surface-panel: #12151c;
+  --surface-elevated: #191d26;
+  --surface-inset: #0e1117;
+  --surface-overlay: #1e232e;
+  --backdrop-scrim: rgba(7, 9, 12, 0.78);
+
+  /* Borders */
+  --border-subtle: #232834;
+  --border-strong: #343b4d;
+  --border-focus: #38bdf8;
+
+  /* Text */
+  --text-primary: #f4f1ea;
+  --text-secondary: #a8b0c0;
+  --text-muted: #6e778a;
+  --text-inverse: #0b0d11;
+
+  /* Operational & Semantic Accents */
+  --voice-live: #22d3ee;
+  --voice-live-tint: rgba(34, 211, 238, 0.12);
+  --voice-ai: #818cf8;
+  --voice-ai-tint: rgba(129, 140, 248, 0.12);
+  --status-success: #34d399;
+  --status-success-tint: rgba(52, 211, 153, 0.12);
+  --status-warning: #f59e0b;
+  --status-warning-tint: rgba(245, 158, 11, 0.14);
+  --status-danger: #f87171;
+  --status-danger-tint: rgba(248, 113, 113, 0.14);
+  --status-neutral: #94a3b8;
+  --status-neutral-tint: rgba(148, 163, 184, 0.12);
+
+  /* Motion */
+  --duration-instant: 100ms;
+  --duration-fast: 150ms;
+  --duration-normal: 220ms;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tabular-nums-mono {
+  font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
