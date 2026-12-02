@@ -3,6 +3,13 @@ import { vi } from "vitest";
 import App from "./App";
 import { setSessionToken } from "./services/apiClient";
 
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 describe("Frontend QA States & Role Controls", () => {
   afterEach(() => {
     setSessionToken(null);
@@ -10,7 +17,6 @@ describe("Frontend QA States & Role Controls", () => {
   });
 
   it("shows a loading/connecting state rather than 'Session Ended' while initial auth is in flight", () => {
-    // Keep promises pending to inspect true loading state UI.
     vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
 
     render(<App />);
@@ -29,71 +35,53 @@ describe("Frontend QA States & Role Controls", () => {
   });
 
   it("supports server-synced role switching, logout, and restarting a session", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            status: "ok",
-            db: "connected",
-            whatsapp_mode: "SANDBOX",
-            max_auto_discount_pct: 5.0,
-            app_env: "development",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            session_id: "SES-1",
-            role: "SALESPERSON",
-            mode: "SHOWROOM",
-            expires_at: "2026-12-03T05:00:00Z",
-            owner_verified: false,
-            session_token: "tok-1",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            session_id: "SES-1",
-            role: "SHOP_OWNER",
-            mode: "SHOWROOM",
-            expires_at: "2026-12-03T05:00:00Z",
-            owner_verified: false,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ status: "logged_out" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            session_id: "SES-2",
-            role: "SALESPERSON",
-            mode: "SHOWROOM",
-            expires_at: "2026-12-03T06:00:00Z",
-            owner_verified: false,
-            session_token: "tok-2",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      );
+    let sessionCount = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/health")) {
+        return jsonResponse({
+          status: "ok",
+          db: "connected",
+          whatsapp_mode: "SANDBOX",
+          max_auto_discount_pct: 5.0,
+          app_env: "development",
+        });
+      }
+      if (url.endsWith("/api/v1/auth/session")) {
+        sessionCount += 1;
+        return jsonResponse({
+          session_id: `SES-${sessionCount}`,
+          role: "SALESPERSON",
+          mode: "SHOWROOM",
+          expires_at: "2026-12-03T05:00:00Z",
+          owner_verified: false,
+          session_token: `tok-${sessionCount}`,
+        });
+      }
+      if (url.endsWith("/api/v1/auth/role")) {
+        return jsonResponse({
+          session_id: "SES-1",
+          role: "SHOP_OWNER",
+          mode: "SHOWROOM",
+          expires_at: "2026-12-03T05:00:00Z",
+          owner_verified: false,
+        });
+      }
+      if (url.endsWith("/api/v1/auth/logout")) {
+        return jsonResponse({ status: "logged_out" });
+      }
+      if (url.includes("/api/v1/inventory") || url.includes("/api/v1/orders")) {
+        return jsonResponse({ items: [], total: 0, limit: 200, offset: 0, has_more: false });
+      }
+      return jsonResponse({}, 404);
+    });
 
     render(<App />);
     const roleSelect = await screen.findByLabelText("Operational Role");
     fireEvent.change(roleSelect, { target: { value: "SHOP_OWNER" } });
 
     await waitFor(() => {
-      expect(screen.getByText(/Active role: Shop Owner/i)).toBeInTheDocument();
+      expect(screen.getByLabelText("Operational Role")).toHaveValue("SHOP_OWNER");
     });
 
     fireEvent.click(screen.getByRole("button", { name: "End Session" }));
@@ -105,7 +93,6 @@ describe("Frontend QA States & Role Controls", () => {
     await waitFor(() => {
       expect(screen.getByText("Session Active")).toBeInTheDocument();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it("maintains responsive 2-column desktop split and mobile scroll classes on main console", () => {

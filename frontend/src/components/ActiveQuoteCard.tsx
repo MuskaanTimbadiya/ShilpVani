@@ -1,0 +1,326 @@
+import { useEffect, useState } from "react";
+import { retryOrderReceipt, updateOrderCustomer } from "../services/apiClient";
+import type {
+  ActiveQuoteState,
+  ApprovalStatus,
+  ReceiptStatus,
+  UserRole,
+} from "../types/contracts";
+import { formatInr, isValidE164Phone } from "../utils/formatters";
+import { StatusBadge, type BadgeTone } from "./StatusBadge";
+
+interface ActiveQuoteCardProps {
+  quote: ActiveQuoteState | null;
+  maxAutoDiscountPct: number;
+  role: UserRole;
+  pulseTick: number;
+  isShowroomFocused?: boolean;
+  onCustomerUpdated: (payload: {
+    order_id: string;
+    customer_name: string;
+    customer_phone: string;
+    updated_at: string;
+  }) => void;
+  onReceiptUpdated: (payload: {
+    order_id: string;
+    receipt_status: ReceiptStatus;
+    preview_text?: string | null;
+    error_message?: string | null;
+  }) => void;
+}
+
+const APPROVAL_TONES: Record<ApprovalStatus, BadgeTone> = {
+  AUTO_APPROVED: "success",
+  OWNER_APPROVED: "success",
+  PENDING_OWNER: "warning",
+  REJECTED: "danger",
+};
+
+const RECEIPT_TONES: Record<ReceiptStatus, BadgeTone> = {
+  NOT_SENT: "neutral",
+  DISPATCHING: "ai",
+  SENT: "success",
+  MOCK_SENT: "success",
+  DELIVERY_FAILED: "danger",
+};
+
+/** Pinned left-panel Active Quote Summary Card matching Design.md Section 4.4. */
+export function ActiveQuoteCard({
+  quote,
+  maxAutoDiscountPct,
+  role,
+  pulseTick,
+  isShowroomFocused = true,
+  onCustomerUpdated,
+  onReceiptUpdated,
+}: ActiveQuoteCardProps) {
+  const [pulsing, setPulsing] = useState(false);
+  const [isEditingCustomer, setIsEditingCustomer] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingCustomer, setIsSavingCustomer] = useState(false);
+  const [isRetryingReceipt, setIsRetryingReceipt] = useState(false);
+
+  useEffect(() => {
+    if (pulseTick === 0) {
+      return;
+    }
+    setPulsing(true);
+    const timer = window.setTimeout(() => setPulsing(false), 600);
+    return () => window.clearTimeout(timer);
+  }, [pulseTick]);
+
+  useEffect(() => {
+    if (quote) {
+      setEditName(quote.customer_name ?? "");
+      setEditPhone(quote.customer_phone ?? "");
+      setEditError(null);
+    }
+  }, [quote?.order_id, quote?.customer_name, quote?.customer_phone, quote]);
+
+  if (!quote) {
+    return (
+      <div
+        className={`rounded-card border border-dashed border-border-strong bg-surface-elevated p-5 ${
+          isShowroomFocused ? "ring-1 ring-border-subtle" : ""
+        }`}
+      >
+        <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
+          Active Quote Summary
+        </p>
+        <p className="mt-2 text-sm text-ink-secondary">
+          No active quote — ask ShilpVani for a moorti rate to begin.
+        </p>
+      </div>
+    );
+  }
+
+  const isOutOfPolicy = quote.discount_pct > maxAutoDiscountPct;
+  const canEditOrSend = role === "SALESPERSON" || role === "SHOP_OWNER";
+  const borderPulseClass = pulsing
+    ? "border-voice-live ring-1 ring-voice-live/40"
+    : isOutOfPolicy && quote.approval_status === "PENDING_OWNER"
+      ? "border-status-warning/60"
+      : "border-border-subtle";
+
+  async function handleSaveCustomer() {
+    if (!quote?.order_id) {
+      return;
+    }
+    const trimmedName = editName.trim();
+    const trimmedPhone = editPhone.trim();
+    if (!trimmedName) {
+      setEditError("Customer name is required.");
+      return;
+    }
+    if (!isValidE164Phone(trimmedPhone)) {
+      setEditError("Enter WhatsApp number in E.164 format (e.g., +919829012345).");
+      return;
+    }
+
+    setIsSavingCustomer(true);
+    setEditError(null);
+    try {
+      const updated = await updateOrderCustomer(quote.order_id, {
+        customer_name: trimmedName,
+        customer_phone: trimmedPhone,
+      });
+      onCustomerUpdated(updated);
+      setIsEditingCustomer(false);
+    } catch (err: unknown) {
+      // Never wipe user-typed fields when save fails.
+      setEditError(err instanceof Error ? err.message : "Failed to save customer info.");
+    } finally {
+      setIsSavingCustomer(false);
+    }
+  }
+
+  async function handleRetryWhatsApp() {
+    if (!quote?.order_id || isRetryingReceipt) {
+      return;
+    }
+    setIsRetryingReceipt(true);
+    try {
+      const res = await retryOrderReceipt(quote.order_id);
+      onReceiptUpdated({
+        order_id: res.order_id,
+        receipt_status: res.receipt_status,
+        preview_text: res.preview_text,
+        error_message:
+          res.receipt_status === "DELIVERY_FAILED"
+            ? "WhatsApp delivery failed. Check number and retry."
+            : null,
+      });
+    } catch (err: unknown) {
+      onReceiptUpdated({
+        order_id: quote.order_id,
+        receipt_status: "DELIVERY_FAILED",
+        error_message: err instanceof Error ? err.message : "WhatsApp retry failed.",
+      });
+    } finally {
+      setIsRetryingReceipt(false);
+    }
+  }
+
+  return (
+    <section
+      aria-label="Active Quote Summary"
+      className={`rounded-card border bg-surface-elevated p-5 transition-colors duration-150 ${borderPulseClass}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="tabular-nums-mono text-xs font-semibold text-ink-secondary">
+          {quote.order_id ?? quote.draft_id}
+        </span>
+        <StatusBadge
+          label={quote.approval_status}
+          tone={APPROVAL_TONES[quote.approval_status]}
+        />
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+        <div>
+          <span className="text-ink-muted">Deity</span>
+          <p className="font-semibold text-ink-primary">{quote.deity_name}</p>
+        </div>
+        <div>
+          <span className="text-ink-muted">Height</span>
+          <p className="tabular-nums-mono font-semibold text-ink-primary">
+            {quote.size_inches}&quot;
+          </p>
+        </div>
+        <div>
+          <span className="text-ink-muted">Marble Grade</span>
+          <p className="font-medium text-ink-secondary">{quote.marble_type}</p>
+        </div>
+        <div>
+          <span className="text-ink-muted">Matched Slab</span>
+          <p className="tabular-nums-mono font-medium text-ink-secondary">
+            {quote.slab_id ?? "Custom / Nearest"}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-4 flex items-end justify-between border-t border-border-subtle pt-3">
+        <div>
+          <div className="flex items-center gap-2 text-xs text-ink-secondary">
+            <span>
+              Base:{" "}
+              <span className="tabular-nums-mono text-ink-primary">
+                {formatInr(quote.base_amount)}
+              </span>
+            </span>
+            <span>•</span>
+            <span
+              className={`tabular-nums-mono font-semibold ${
+                isOutOfPolicy ? "text-status-warning" : "text-ink-secondary"
+              }`}
+            >
+              {quote.discount_pct.toFixed(1)}% off
+            </span>
+          </div>
+          <p className="tabular-nums-mono mt-1 text-[32px] font-bold leading-[38px] tracking-[-0.02em] text-ink-primary">
+            {formatInr(quote.quoted_amount)}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-3 border-t border-border-subtle pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs">
+            <span className="text-ink-muted">Customer: </span>
+            <span className="font-medium text-ink-primary">
+              {quote.customer_name ?? "Pending voice capture"}
+            </span>
+            {quote.customer_phone ? (
+              <span className="tabular-nums-mono ml-2 text-ink-secondary">
+                {quote.customer_phone}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {quote.order_id && canEditOrSend ? (
+              <button
+                type="button"
+                onClick={() => setIsEditingCustomer((v) => !v)}
+                className="min-h-[32px] rounded-control border border-border-strong bg-surface-inset px-2.5 text-xs font-medium text-ink-secondary hover:text-ink-primary"
+              >
+                {isEditingCustomer ? "Cancel" : "Edit"}
+              </button>
+            ) : null}
+            <StatusBadge
+              label={`WA: ${quote.receipt_status}`}
+              tone={RECEIPT_TONES[quote.receipt_status]}
+            />
+          </div>
+        </div>
+
+        {isEditingCustomer && quote.order_id ? (
+          <div className="mt-3 space-y-2 rounded-control border border-border-strong bg-surface-inset p-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-ink-muted" htmlFor="cust-name">
+                  Customer Name
+                </label>
+                <input
+                  id="cust-name"
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="mt-1 h-10 w-full rounded-badge border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-ink-muted" htmlFor="cust-phone">
+                  WhatsApp (+91...)
+                </label>
+                <input
+                  id="cust-phone"
+                  type="tel"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="+919829012345"
+                  className="tabular-nums-mono mt-1 h-10 w-full rounded-badge border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                />
+              </div>
+            </div>
+            {editError ? <p className="text-xs text-status-danger">{editError}</p> : null}
+            <button
+              type="button"
+              disabled={isSavingCustomer}
+              onClick={() => void handleSaveCustomer()}
+              className="min-h-[44px] rounded-control bg-voice-live px-4 text-xs font-semibold text-ink-inverse disabled:opacity-50"
+            >
+              {isSavingCustomer ? "Saving..." : "Save Contact"}
+            </button>
+          </div>
+        ) : null}
+
+        {quote.receipt_status === "DELIVERY_FAILED" && quote.order_id ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-control border border-status-danger/40 bg-[var(--status-danger-tint)] p-2.5">
+            <p className="text-xs text-status-danger">
+              {quote.receipt_error ?? "Saved to ledger, but WhatsApp receipt failed."}
+            </p>
+            {canEditOrSend ? (
+              <button
+                type="button"
+                disabled={isRetryingReceipt}
+                onClick={() => void handleRetryWhatsApp()}
+                className="min-h-[44px] rounded-control border border-status-danger bg-surface-panel px-3 text-xs font-semibold text-status-danger hover:bg-surface-elevated disabled:opacity-50"
+              >
+                {isRetryingReceipt ? "Retrying..." : "Retry WhatsApp"}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {quote.receipt_status === "MOCK_SENT" && quote.receipt_preview ? (
+          <p className="mt-2 whitespace-pre-line rounded-control border border-border-subtle bg-surface-inset p-2 text-[11px] text-ink-secondary">
+            {quote.receipt_preview}
+          </p>
+        ) : null}
+      </div>
+    </section>
+  );
+}

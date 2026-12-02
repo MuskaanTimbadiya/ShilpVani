@@ -201,6 +201,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             return JSONResponse(status_code=404, content=envelope.model_dump())
 
+        if full_path and frontend_dist.is_dir():
+            dist_root = frontend_dist.resolve()
+            candidate = (dist_root / full_path).resolve()
+            if candidate.is_relative_to(dist_root) and candidate.is_file():
+                media_type = (
+                    "application/javascript" if candidate.suffix == ".js" else None
+                )
+                return FileResponse(str(candidate), media_type=media_type)
+
         index_file = frontend_dist / "index.html"
         if index_file.is_file():
             return FileResponse(str(index_file))
