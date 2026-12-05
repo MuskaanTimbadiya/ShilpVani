@@ -36,7 +36,9 @@ export function KarigarStageBoard({
   onSelectOrder,
 }: KarigarStageBoardProps) {
   const [compactList, setCompactList] = useState(false);
-  const [expandedMobileStage, setExpandedMobileStage] = useState<CarvingStage>("FINE_DETAILING");
+  const [expandedMobileStage, setExpandedMobileStage] = useState<CarvingStage | null>(
+    "FINE_DETAILING"
+  );
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -81,8 +83,8 @@ export function KarigarStageBoard({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="mb-2 flex items-center justify-end lg:flex xl:hidden">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="mb-2 hidden items-center justify-end lg:flex xl:hidden">
         <button
           type="button"
           onClick={() => setCompactList((v) => !v)}
@@ -93,7 +95,7 @@ export function KarigarStageBoard({
       </div>
 
       {/* Mobile (< 1024px) vertical stage accordions */}
-      <div className="space-y-2 lg:hidden">
+      <div className="min-w-0 space-y-2 lg:hidden">
         {CANONICAL_STAGES.map((stage) => {
           const stageOrders = grouped[stage];
           const isOpen = expandedMobileStage === stage;
@@ -101,7 +103,10 @@ export function KarigarStageBoard({
             <div key={stage} className="rounded-card border border-border-subtle bg-surface-panel">
               <button
                 type="button"
-                onClick={() => setExpandedMobileStage(stage)}
+                aria-expanded={isOpen}
+                onClick={() =>
+                  setExpandedMobileStage((prev) => (prev === stage ? null : stage))
+                }
                 className="flex min-h-[48px] w-full items-center justify-between px-3 py-2 text-left"
               >
                 <div className="flex items-center gap-2">

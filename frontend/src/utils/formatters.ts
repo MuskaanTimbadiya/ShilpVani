@@ -9,6 +9,21 @@ const inrFormatter = new Intl.NumberFormat("en-IN", {
 });
 
 export const E164_PHONE_REGEX = /^\+[1-9]\d{7,14}$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+const DISALLOWED_NAME_SYMBOLS_REGEX = /[<>{}[\]\\;=`]/;
+
+/** Validate customer/karigar name strictly against length, control-char, and format bounds. */
+export function isValidStructuredName(name: string, maxLength = 100): boolean {
+  if (CONTROL_CHAR_REGEX.test(name) || name.length > maxLength) {
+    return false;
+  }
+  const trimmed = name.trim();
+  if (trimmed.length === 0 || DISALLOWED_NAME_SYMBOLS_REGEX.test(trimmed)) {
+    return false;
+  }
+  return /[\p{L}\p{N}_]/u.test(trimmed);
+}
 
 export const CANONICAL_STAGES: readonly CarvingStage[] = [
   "BLOCK_CUTTING",

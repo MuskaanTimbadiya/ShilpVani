@@ -198,14 +198,17 @@ Pagination and filtering apply exclusively to collection hydration endpoints (`G
 
 ## 9. Rate Limiting
 
-To protect external AI/messaging quotas and prevent brute-force PIN guessing without slowing normal showroom workflow, FastAPI enforces per-session/per-IP sliding-window limits:
+All rate-limit and backoff thresholds are runtime-configurable via environment variables (`Settings`)—zero limit thresholds are hardcoded. FastAPI enforces three endpoint tiers plus credential/retry protections, emitting `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` (on `429`):
 
-| Surface | Limit Threshold | Window | On Exceeded Behavior |
+| Endpoint Tier / Surface | Default Threshold | Scoping & Strategy | On Exceeded Behavior |
 | :--- | :--- | :--- | :--- |
-| **Owner PIN Verification** (`POST /approval`, `PIN_APPROVAL`) | `5` failed attempts | `5 minutes` | Returns `429 PIN_LOCKED` with `Retry-After` header; spoken confirmation remains governed by the 30s approval window. |
-| **Live Voice Session Startup** (`/ws/live` `SESSION_START`) | `10` connections | `1 minute` | Rejects excess WebSocket upgrades cleanly (`1008` / `429`) to prevent Gemini Live quota exhaustion. |
-| **WhatsApp Retry** (`POST /retry-receipt`) | `3` attempts per `order_id` | `1 minute` | Returns `429` or `409 Conflict` if a send is already `DISPATCHING`. |
-| **Read Hydration** (`/inventory`, `/orders`, `/logs`) | `120` requests | `1 minute` | Standard abuse ceiling; returns `429` with `Retry-After`. |
+| **Authentication Routes** (`/api/v1/auth/*`) | `15` req/min per IP, `10` req/min per account | Stricter dual **per-IP + per-account** `ExponentialBackoffRateLimiter` (`15s` base × `2.0`, capped at `900s`; temporary cooldown, no hard lockout) | Returns `429 AUTH_RATE_LIMITED` with exponential `Retry-After`. |
+| **Owner PIN Verification** (`/auth/session`, `/auth/role`, `/approval`, `PIN_APPROVAL`) | `5` failed attempts / `5 minutes` | Dual **per-IP + per-account (`SHOP_OWNER`)** `ExponentialBackoffRateLimiter` (`30s` base × `2.0`, capped at `900s`; resets on valid PIN) | Returns `429 PIN_LOCKED` with exponential `Retry-After`. |
+| **Public Endpoints** (`GET /health`, `POST /webhooks/twilio/status`) | `60` req/min | Moderate per-IP sliding window | Returns `429 RATE_LIMITED` with `Retry-After`. |
+| **Authenticated User Actions** (`PATCH /customer`, `POST /approval`, `POST /retry-receipt`) | `120` req/min | Looser per-session sliding window | Returns `429 RATE_LIMITED` with `Retry-After`. |
+| **Authenticated Reads** (`/inventory`, `/orders`, `/logs`) | `180` req/min | Looser per-session sliding window | Returns `429 RATE_LIMITED` with `Retry-After`. |
+| **WhatsApp Retry Guard** (`POST /retry-receipt`) | `3` attempts / `1 minute` | Per-`order_id` sliding window | Returns `429 RECEIPT_RETRY_RATE_LIMITED` with `Retry-After`. |
+| **Live Voice Actions** (`/ws/live` `SESSION_START` / `TEXT_PROMPT`) | `20` starts/min (IP + session), `120` prompts/min | Authenticated WebSocket sliding window | Emits `ERROR (WS_RATE_LIMITED, retryable=true)`. |
 
 ---
 
@@ -228,6 +231,31 @@ To protect external AI/messaging quotas and prevent brute-force PIN guessing wit
 | `APPROVAL_TIMEOUT_SECONDS` | No | `30` | Config: Timeout for spoken Owner Approval gate |
 | `TWILIO_WEBHOOK_AUTH_ENABLED` | No | `false` | Config: Enables `X-Twilio-Signature` verification on optional status callback |
 | `TWILIO_STATUS_CALLBACK_BASE_URL` | No | Unset | Config: Public HTTPS origin for Twilio WhatsApp status callbacks |
+| `RATE_LIMIT_TRUST_PROXY_HEADERS` | No | `false` | Config: Enables validated rightmost `X-Forwarded-For` parsing |
+| `RATE_LIMIT_MAX_TRACKED_KEYS` | No | `10000` | Config: Max tracked keys per in-memory limiter (bounded LRU eviction) |
+| `AUTH_RATE_LIMIT_IP_MAX_REQUESTS` | No | `15` | Config: Auth endpoint per-IP limit per window |
+| `AUTH_RATE_LIMIT_ACCOUNT_MAX_REQUESTS` | No | `10` | Config: Auth endpoint per-account limit per window |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Config: Auth rate limit sliding window (seconds) |
+| `AUTH_BACKOFF_BASE_SECONDS` | No | `15` | Config: Initial auth exponential backoff cooldown (seconds) |
+| `AUTH_BACKOFF_MULTIPLIER` | No | `2.0` | Config: Exponential growth factor per consecutive auth violation |
+| `AUTH_BACKOFF_MAX_SECONDS` | No | `900` | Config: Maximum auth backoff cooldown cap (seconds) |
+| `PIN_RATE_LIMIT_MAX_ATTEMPTS` | No | `5` | Config: Failed Owner PIN attempts before backoff triggers |
+| `PIN_RATE_LIMIT_WINDOW_SECONDS` | No | `300` | Config: Window for Owner PIN failed-attempt counting |
+| `PIN_BACKOFF_BASE_SECONDS` | No | `30` | Config: Initial PIN exponential backoff cooldown (seconds) |
+| `PIN_BACKOFF_MULTIPLIER` | No | `2.0` | Config: Exponential growth factor per PIN cooldown escalation |
+| `PIN_BACKOFF_MAX_SECONDS` | No | `900` | Config: Maximum PIN backoff cooldown cap (seconds) |
+| `PUBLIC_RATE_LIMIT_MAX_REQUESTS` | No | `60` | Config: Moderate per-IP limit for `/health` and Twilio webhook |
+| `PUBLIC_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Config: Window for public endpoint rate limit |
+| `USER_READ_RATE_LIMIT_MAX_REQUESTS` | No | `180` | Config: Looser per-session limit for authenticated read endpoints |
+| `USER_READ_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Config: Window for authenticated read rate limit |
+| `USER_ACTION_RATE_LIMIT_MAX_REQUESTS` | No | `120` | Config: Looser per-session limit for authenticated order/approval actions |
+| `USER_ACTION_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Config: Window for authenticated action rate limit |
+| `RECEIPT_RETRY_RATE_LIMIT_MAX_REQUESTS` | No | `3` | Config: Per-order WhatsApp retry limit per window |
+| `RECEIPT_RETRY_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Config: Window for per-order WhatsApp retry limit |
+| `WS_SESSION_START_RATE_LIMIT_MAX_REQUESTS` | No | `20` | Config: Max `/ws/live` `SESSION_START` attempts per window |
+| `WS_SESSION_START_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Config: Window for `/ws/live` `SESSION_START` limit |
+| `WS_TEXT_PROMPT_RATE_LIMIT_MAX_REQUESTS` | No | `120` | Config: Max `/ws/live` `TEXT_PROMPT` frames per window |
+| `WS_TEXT_PROMPT_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Config: Window for `/ws/live` `TEXT_PROMPT` limit |
 
 ---
 

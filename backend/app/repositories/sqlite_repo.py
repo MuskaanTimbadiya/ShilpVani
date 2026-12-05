@@ -1,6 +1,7 @@
 """SQLite async repository implementing DATABASE.md schema, migrations, and atomic writes."""
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from backend.app.domain.models import (
 )
 
 SCHEMA_VERSION = 1
+logger = logging.getLogger(__name__)
 
 SCHEMA_V1_STATEMENTS = (
     """
@@ -320,6 +322,7 @@ class SQLiteRepository:
                 row = await cursor.fetchone()
             return row is not None and row[0] == 1
         except Exception:
+            logger.warning("SQLite readiness ping failed", exc_info=True)
             return False
 
     async def _apply_migrations(self) -> None:
@@ -337,6 +340,7 @@ class SQLiteRepository:
                     await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
                     await conn.commit()
                 except Exception:
+                    logger.exception("SQLite schema migration failed; rolling back")
                     await conn.rollback()
                     raise
 
@@ -381,6 +385,7 @@ class SQLiteRepository:
                 )
                 await conn.commit()
             except Exception:
+                logger.exception("SQLite initial seed failed; rolling back")
                 await conn.rollback()
                 raise
 
@@ -728,7 +733,14 @@ class SQLiteRepository:
                     ),
                 )
                 await conn.commit()
+            except DomainError:
+                await conn.rollback()
+                raise
             except Exception:
+                logger.exception(
+                    "SQLite commit_order_and_reserve_slab failed order=%s; rolling back",
+                    order.order_id,
+                )
                 await conn.rollback()
                 raise
 
@@ -796,7 +808,14 @@ class SQLiteRepository:
                     ),
                 )
                 await conn.commit()
+            except DomainError:
+                await conn.rollback()
+                raise
             except Exception:
+                logger.exception(
+                    "SQLite update_order_stage_with_log failed order=%s; rolling back",
+                    order_id,
+                )
                 await conn.rollback()
                 raise
 
@@ -829,7 +848,15 @@ class SQLiteRepository:
                         message=f"Order {order_id} was not found.",
                     )
                 await conn.commit()
+            except DomainError:
+                await conn.rollback()
+                raise
             except Exception:
+                logger.exception(
+                    "SQLite update failed action=%s order=%s; rolling back",
+                    action_label,
+                    order_id,
+                )
                 await conn.rollback()
                 raise
         updated = await self.get_order(order_id)

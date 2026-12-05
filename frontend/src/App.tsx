@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MicCapture, MicPermissionDeniedError } from "./audio/micCapture";
 import { PcmPlayer } from "./audio/pcmPlayer";
 import { ActiveQuoteCard } from "./components/ActiveQuoteCard";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HeaderBar } from "./components/HeaderBar";
 import { KarigarStageBoard } from "./components/KarigarStageBoard";
+import { NotFoundPage } from "./components/NotFoundPage";
 import { OwnerApprovalModal } from "./components/OwnerApprovalModal";
 import { SlabInventoryTable } from "./components/SlabInventoryTable";
 import { StageAuditDrawer } from "./components/StageAuditDrawer";
@@ -24,7 +26,17 @@ import type { ConsoleMode, MoortiOrder, UserRole } from "./types/contracts";
 type RightTab = "BOARD" | "INVENTORY";
 type MobileTab = "VOICE" | "BOARD" | "SLABS";
 
-function ShilpVaniConsole() {
+function isConsoleRootPath(path: string): boolean {
+  return path === "/" || path === "/index.html";
+}
+
+function ShilpVaniConsole({
+  pathname,
+  onNavigateHome,
+}: {
+  pathname: string;
+  onNavigateHome: () => void;
+}) {
   const { state, dispatch } = useConsoleStore();
   const [rightTab, setRightTab] = useState<RightTab>("BOARD");
   const [mobileTab, setMobileTab] = useState<MobileTab>("VOICE");
@@ -75,6 +87,30 @@ function ShilpVaniConsole() {
       void playerRef.current?.close();
     };
   }, [dispatch, hydrateWorkspace]);
+
+  // Synchronize browser page title cleanly with active console route/panel.
+  useEffect(() => {
+    if (!isConsoleRootPath(pathname)) {
+      document.title = "Page Not Found (404) — ShilpVani";
+      return;
+    }
+    if (rightTab === "INVENTORY") {
+      document.title = "Marble Slab Inventory — ShilpVani";
+    } else if (state.session?.mode === "WORKSHOP") {
+      document.title = "Karigar Stage Board — ShilpVani";
+    } else {
+      document.title = "ShilpVani — Workshop & Showroom Co-Pilot";
+    }
+  }, [pathname, rightTab, state.session?.mode]);
+
+  // Auto-dismiss transient success feedback after 5 seconds.
+  useEffect(() => {
+    if (!state.feedbackBanner) {
+      return;
+    }
+    const timer = window.setTimeout(() => dispatch({ type: "CLEAR_FEEDBACK" }), 5000);
+    return () => window.clearTimeout(timer);
+  }, [state.feedbackBanner, dispatch]);
 
   // Clear transient border pulse highlights smoothly.
   useEffect(() => {
@@ -176,6 +212,11 @@ function ShilpVaniConsole() {
       const updated = await switchOperationalRole({ role: nextRole, mode: state.session.mode });
       dispatch({ type: "SESSION_UPDATED", session: updated });
       wsRef.current?.sendEvent("CONTEXT_UPDATE", { role: nextRole, mode: updated.mode });
+      dispatch({
+        type: "SET_FEEDBACK",
+        tone: "success",
+        message: `Switched role to ${updated.role}.`,
+      });
     } catch (err: unknown) {
       dispatch({
         type: "INIT_ERROR",
@@ -193,6 +234,11 @@ function ShilpVaniConsole() {
       const updated = await switchOperationalRole({ role: state.session.role, mode: nextMode });
       dispatch({ type: "SESSION_UPDATED", session: updated });
       wsRef.current?.sendEvent("CONTEXT_UPDATE", { role: updated.role, mode: nextMode });
+      dispatch({
+        type: "SET_FEEDBACK",
+        tone: "success",
+        message: `Console mode set to ${nextMode === "WORKSHOP" ? "Workshop" : "Showroom"}.`,
+      });
     } catch (err: unknown) {
       dispatch({
         type: "INIT_ERROR",
@@ -203,8 +249,20 @@ function ShilpVaniConsole() {
 
   async function handleLogout() {
     await stopVoicePipeline();
-    await logoutOperationalSession();
-    dispatch({ type: "SESSION_UPDATED", session: null });
+    try {
+      await logoutOperationalSession();
+      dispatch({ type: "SESSION_UPDATED", session: null });
+      dispatch({
+        type: "SET_FEEDBACK",
+        tone: "success",
+        message: "Operational session ended.",
+      });
+    } catch (err: unknown) {
+      dispatch({
+        type: "INIT_ERROR",
+        message: err instanceof Error ? err.message : "Unable to end session cleanly.",
+      });
+    }
   }
 
   async function handleStartSession() {
@@ -215,6 +273,11 @@ function ShilpVaniConsole() {
         createOperationalSession(),
       ]);
       dispatch({ type: "INIT_SUCCESS", health: healthData, session: sessionData });
+      dispatch({
+        type: "SET_FEEDBACK",
+        tone: "success",
+        message: "Operational session started.",
+      });
       void hydrateWorkspace();
     } catch (err: unknown) {
       dispatch({
@@ -229,8 +292,14 @@ function ShilpVaniConsole() {
     try {
       const logsResp = await fetchOrderLogs(order.order_id);
       dispatch({ type: "SET_AUDIT_LOGS", logs: logsResp.items });
-    } catch {
-      dispatch({ type: "SET_AUDIT_LOGS", logs: [] });
+    } catch (err: unknown) {
+      dispatch({
+        type: "SET_AUDIT_ERROR",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Unable to load carving stage history. Please close and try again.",
+      });
     }
   }
 
@@ -244,10 +313,14 @@ function ShilpVaniConsole() {
     }
   }
 
+  if (!isConsoleRootPath(pathname)) {
+    return <NotFoundPage pathname={pathname} onNavigateHome={onNavigateHome} />;
+  }
+
   const availableSlabCount = state.slabs.filter((s) => s.status === "AVAILABLE").length;
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-surface-canvas text-ink-primary">
+    <div className="flex h-dvh w-full max-w-full flex-col overflow-hidden bg-surface-canvas text-ink-primary">
       <HeaderBar
         health={state.health}
         session={state.session}
@@ -257,6 +330,11 @@ function ShilpVaniConsole() {
         audioActivity={state.audioActivity}
         micRms={state.micRms}
         aiRms={state.aiRms}
+        onLogoClick={() => {
+          onNavigateHome();
+          setMobileTab("VOICE");
+          dispatch({ type: "CLOSE_AUDIT_DRAWER" });
+        }}
         onStartVoice={() => void startVoicePipeline()}
         onStopVoice={() => void stopVoicePipeline()}
         onModeChange={(m) => void handleModeChange(m)}
@@ -264,6 +342,27 @@ function ShilpVaniConsole() {
         onLogout={() => void handleLogout()}
         onStartSession={() => void handleStartSession()}
       />
+
+      {state.feedbackBanner ? (
+        <div
+          role={state.feedbackBanner.tone === "danger" ? "alert" : "status"}
+          className={`z-30 flex items-center justify-between gap-2 border-b px-4 py-2 text-xs font-medium ${
+            state.feedbackBanner.tone === "danger"
+              ? "border-status-danger/40 bg-[var(--status-danger-tint)] text-status-danger"
+              : "border-status-success/40 bg-[var(--status-success-tint)] text-status-success"
+          }`}
+        >
+          <span>{state.feedbackBanner.message}</span>
+          <button
+            type="button"
+            onClick={() => dispatch({ type: "CLEAR_FEEDBACK" })}
+            aria-label="Dismiss notification"
+            className="rounded-badge px-2 py-0.5 text-[11px] font-semibold hover:opacity-80"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {/* Persistent Reconnect / Mic Permission / Error Strip (z-30) */}
       {state.voiceStatus === "RECONNECTING" ? (
@@ -326,13 +425,13 @@ function ShilpVaniConsole() {
         ))}
       </nav>
 
-      <main className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(380px,40%)_1fr] lg:overflow-hidden">
+      <main className="grid min-h-0 min-w-0 flex-1 grid-cols-1 overflow-y-auto overflow-x-hidden lg:grid-cols-[minmax(380px,40%)_1fr] lg:overflow-hidden">
         {/* Left Panel: Voice & Commercial Engine */}
         <section
           aria-label="Voice and Quote Console"
           className={`${
             mobileTab === "VOICE" ? "flex" : "hidden lg:flex"
-          } min-h-0 flex-col gap-4 border-b border-border-subtle bg-surface-panel p-4 lg:border-b-0 lg:border-r`}
+          } min-h-0 min-w-0 flex-col gap-4 border-b border-border-subtle bg-surface-panel p-4 lg:border-b-0 lg:border-r`}
         >
           {state.isInitializing ? (
             <div className="rounded-card border border-border-subtle bg-surface-elevated p-5">
@@ -379,8 +478,23 @@ function ShilpVaniConsole() {
           aria-label="Workshop and Slab Operations"
           className={`${
             mobileTab !== "VOICE" ? "flex" : "hidden lg:flex"
-          } min-h-0 flex-col bg-surface-canvas p-4`}
+          } min-h-0 min-w-0 flex-col bg-surface-canvas p-4`}
         >
+          {state.hydrateError ? (
+            <div
+              role="alert"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-control border border-status-danger/40 bg-[var(--status-danger-tint)] px-3 py-2 text-xs text-status-danger"
+            >
+              <span>{state.hydrateError}</span>
+              <button
+                type="button"
+                onClick={() => void hydrateWorkspace()}
+                className="min-h-[32px] rounded-control border border-status-danger bg-surface-panel px-2.5 text-xs font-semibold text-status-danger"
+              >
+                Retry Load
+              </button>
+            </div>
+          ) : null}
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <div role="tablist" aria-label="Operations Board Tabs" className="hidden gap-4 lg:flex">
               <button
@@ -454,13 +568,24 @@ function ShilpVaniConsole() {
       <OwnerApprovalModal
         gate={state.approvalGate}
         role={state.session?.role ?? "SALESPERSON"}
-        onResolved={(payload) => dispatch({ type: "APPLY_MANUAL_APPROVAL", ...payload })}
+        onResolved={(payload) => {
+          dispatch({ type: "APPLY_MANUAL_APPROVAL", ...payload });
+          dispatch({
+            type: "SET_FEEDBACK",
+            tone: "success",
+            message:
+              payload.approval_status === "OWNER_APPROVED"
+                ? "Discount approved by Shop Owner."
+                : "Discount request rejected.",
+          });
+        }}
       />
 
       <StageAuditDrawer
         order={state.selectedOrderForAudit}
         logs={state.auditLogs}
         loading={state.auditLogsLoading}
+        error={state.auditLogsError}
         onClose={() => dispatch({ type: "CLOSE_AUDIT_DRAWER" })}
       />
     </div>
@@ -468,10 +593,29 @@ function ShilpVaniConsole() {
 }
 
 export function App() {
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname || "/");
+
+  useEffect(() => {
+    function handlePopState() {
+      setPathname(window.location.pathname || "/");
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  function navigateHome() {
+    if (window.location.pathname !== "/") {
+      window.history.pushState({}, "", "/");
+    }
+    setPathname("/");
+  }
+
   return (
-    <ConsoleProvider>
-      <ShilpVaniConsole />
-    </ConsoleProvider>
+    <ErrorBoundary>
+      <ConsoleProvider>
+        <ShilpVaniConsole pathname={pathname} onNavigateHome={navigateHome} />
+      </ConsoleProvider>
+    </ErrorBoundary>
   );
 }
 

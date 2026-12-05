@@ -106,6 +106,33 @@ async def test_gemini_live_raises_503_when_all_models_unavailable() -> None:
     assert exc_info.value.error_code == "AI_ENGINE_UNAVAILABLE"
 
 
+async def test_gemini_live_surfaces_billing_depletion_without_key_leak() -> None:
+    """Verify billing/credit 1011 errors map cleanly to AI_BILLING_REQUIRED."""
+
+    class _BillingDepletedClient:
+        def __init__(self, api_key: str) -> None:
+            self.aio = SimpleNamespace(live=SimpleNamespace(connect=self._connect))
+
+        @asynccontextmanager
+        async def _connect(self, *, model: str, config: Any):
+            raise RuntimeError(
+                "1011 None. Your prepayment credits are depleted. "
+                "Please go to AI Studio to manage billing."
+            )
+            yield  # pragma: no cover
+
+    settings = Settings(gemini_api_key="test-key-not-real")
+    with pytest.raises(DomainError) as exc_info:
+        async with connect_live_session_with_fallback(
+            settings,
+            client_factory=lambda key: _BillingDepletedClient(key),
+        ):
+            pass
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.error_code == "AI_BILLING_REQUIRED"
+    assert "Google AI Studio" in exc_info.value.message
+
+
 async def test_generate_content_fallback_ladder() -> None:
     """Verify standard generate_content_with_fallback steps through the 4-model ladder."""
     seen: list[str] = []

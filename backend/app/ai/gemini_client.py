@@ -1,6 +1,7 @@
 """Resilient Gemini Live session connector and model fallback ladder."""
 
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -25,6 +26,17 @@ STANDARD_FALLBACK_LADDER = (
     "gemini-flash-latest",
     "gemini-3.7-flash",
 )
+_KEY_REDACTION_RE = re.compile(r"AIza[0-9A-Za-z_-]{10,}")
+
+
+def _safe_error_log_detail(exc: Exception) -> str:
+    raw = str(exc)[:300]
+    return _KEY_REDACTION_RE.sub("[REDACTED_KEY]", raw)
+
+
+def _is_billing_or_credit_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "prepayment credits" in text or ("billing" in text and "depleted" in text)
 
 
 def is_recoverable_genai_error(exc: Exception) -> bool:
@@ -101,10 +113,22 @@ async def connect_live_session_with_fallback(
         except Exception as exc:
             if not is_recoverable_genai_error(exc):
                 logger.error(
-                    "Non-recoverable Gemini Live error on model=%s type=%s",
+                    "Non-recoverable Gemini Live error on model=%s type=%s code=%s detail=%s",
                     model_name,
                     type(exc).__name__,
+                    getattr(exc, "code", None),
+                    _safe_error_log_detail(exc),
                 )
+                if _is_billing_or_credit_error(exc):
+                    raise DomainError(
+                        status_code=503,
+                        error_code="AI_BILLING_REQUIRED",
+                        message=(
+                            "Gemini API credits/billing limit reached on the configured project. "
+                            "Check billing in Google AI Studio and retry."
+                        ),
+                        retryable=False,
+                    ) from exc
                 raise DomainError(
                     status_code=502,
                     error_code="AI_ENGINE_ERROR",

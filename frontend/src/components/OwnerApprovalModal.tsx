@@ -84,7 +84,7 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
     if (!gate || submitting) {
       return;
     }
-    if (decision === "APPROVE" && !/^\d{4}$/.test(pin.trim())) {
+    if (decision === "APPROVE" && !/^\d{4}$/.test(pin)) {
       setErrorMsg("Enter 4-digit Owner PIN to approve.");
       return;
     }
@@ -93,7 +93,7 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
     try {
       const res = await submitManualApproval(gate.draft_id, {
         decision,
-        pin: decision === "APPROVE" ? pin.trim() : undefined,
+        pin: decision === "APPROVE" ? pin : undefined,
         quote_hash: gate.quote_hash,
       });
       onResolved({

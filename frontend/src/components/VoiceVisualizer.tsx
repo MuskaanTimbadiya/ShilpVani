@@ -47,12 +47,12 @@ export function VoiceVisualizer({
   const badge = VOICE_BADGE_MAP[voiceStatus];
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex min-w-0 items-center gap-2 sm:gap-3">
       <button
         type="button"
         disabled={!sessionActive || isConnecting}
         onClick={isLive ? onStopVoice : onStartVoice}
-        className={`min-h-[44px] rounded-control border px-3.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+        className={`min-h-[44px] max-w-full truncate rounded-control border px-2.5 text-[11px] font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-60 sm:px-3.5 sm:text-xs ${
           isLive
             ? "border-status-danger/60 bg-[var(--status-danger-tint)] text-status-danger hover:border-status-danger"
             : "border-voice-live/60 bg-[var(--voice-live-tint)] text-voice-live hover:border-voice-live"

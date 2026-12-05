@@ -37,12 +37,30 @@ export function getSessionToken(): string | null {
   return inMemorySessionToken;
 }
 
+const UNSAFE_ERROR_PATTERNS =
+  /(Traceback \(most recent call|\bFile "[^"]+"|\bsqlite3?\b|\bOperationalError\b|\bIntegrityError\b|\/Users\/|\/app\/|SELECT\s+.+\s+FROM)/i;
+
+export function toSafeUserErrorMessage(rawMessage: unknown, fallback: string): string {
+  if (typeof rawMessage !== "string") {
+    return fallback;
+  }
+  const trimmed = rawMessage.trim();
+  if (!trimmed || UNSAFE_ERROR_PATTERNS.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+}
+
 async function parseErrorEnvelope(response: Response): Promise<ApiErrorEnvelope> {
+  const genericFallback =
+    response.status >= 500
+      ? "Service temporarily unavailable. Please try again."
+      : "Request failed.";
   try {
     const raw = (await response.json()) as Partial<ApiErrorEnvelope>;
     return {
       error_code: raw.error_code ?? `HTTP_${response.status}`,
-      message: raw.message ?? "Request failed.",
+      message: toSafeUserErrorMessage(raw.message, genericFallback),
       details: Array.isArray(raw.details) ? raw.details : [],
       retryable: Boolean(raw.retryable),
       request_id: raw.request_id ?? null,
@@ -50,7 +68,7 @@ async function parseErrorEnvelope(response: Response): Promise<ApiErrorEnvelope>
   } catch {
     return {
       error_code: `HTTP_${response.status}`,
-      message: response.statusText || "Unexpected server error.",
+      message: genericFallback,
       details: [],
       retryable: response.status >= 500,
     };

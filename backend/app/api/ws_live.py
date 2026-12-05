@@ -11,26 +11,45 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from google.genai import types
+from pydantic import ValidationError
 
 from backend.app.ai.gemini_client import connect_live_session_with_fallback
 from backend.app.ai.tool_router import ToolRouter
-from backend.app.api.deps import SESSION_COOKIE_NAME
+from backend.app.api.deps import BEARER_TOKEN_RE, SESSION_COOKIE_NAME
 from backend.app.config import Settings
 from backend.app.domain.auth import SessionTokenService
 from backend.app.domain.models import (
-    ApprovalDecision,
     ApprovalStatus,
-    ConsoleMode,
     DomainError,
-    UserRole,
-    clean_plain_text,
+    StrictRequestModel,
+    WsClientEventType,
+    WsContextUpdatePayload,
+    WsEnvelopeModel,
+    WsPinApprovalPayload,
+    WsPingPayload,
+    WsSessionStartPayload,
+    WsSessionStopPayload,
+    WsTextPromptPayload,
     utc_now_iso,
 )
-from backend.app.domain.policy import PolicyService, SlidingWindowRateLimiter
+from backend.app.domain.policy import PolicyService
+from backend.app.domain.rate_limit import SlidingWindowRateLimiter
 from backend.app.services.session_manager import SessionManager, SessionPolicyState
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["live"])
+
+MAX_WS_TEXT_BYTES = 16_384
+MAX_WS_BINARY_BYTES = 65_536
+
+WS_PAYLOAD_MODELS: dict[WsClientEventType, type[StrictRequestModel]] = {
+    WsClientEventType.PING: WsPingPayload,
+    WsClientEventType.CONTEXT_UPDATE: WsContextUpdatePayload,
+    WsClientEventType.SESSION_START: WsSessionStartPayload,
+    WsClientEventType.SESSION_STOP: WsSessionStopPayload,
+    WsClientEventType.TEXT_PROMPT: WsTextPromptPayload,
+    WsClientEventType.PIN_APPROVAL: WsPinApprovalPayload,
+}
 
 APPROVAL_PHRASE_RE = re.compile(
     r"\b(approve|approved|haan|ha|kar\s*do|kardo|manzoor|theek\s*hai|yes|ok)\b",
@@ -44,16 +63,39 @@ REJECTION_PHRASE_RE = re.compile(
 
 def _extract_ws_token(websocket: WebSocket) -> str | None:
     auth_header = websocket.headers.get("authorization")
-    if auth_header:
-        parts = auth_header.strip().split(" ", 1)
-        if len(parts) == 2 and parts[0].lower() == "bearer":
-            return parts[1].strip()
+    if auth_header is not None:
+        if len(auth_header) > 540:
+            raise DomainError(
+                status_code=401,
+                error_code="INVALID_AUTH_HEADER",
+                message="Malformed authorization header.",
+            )
+        parts = auth_header.split(" ")
+        if len(parts) != 2 or parts[0].lower() != "bearer" or not BEARER_TOKEN_RE.match(parts[1]):
+            raise DomainError(
+                status_code=401,
+                error_code="INVALID_AUTH_HEADER",
+                message="Authorization header must use Bearer scheme with a valid token.",
+            )
+        return parts[1]
     cookie_token = websocket.cookies.get(SESSION_COOKIE_NAME)
-    if cookie_token:
+    if cookie_token is not None:
+        if not BEARER_TOKEN_RE.match(cookie_token):
+            raise DomainError(
+                status_code=401,
+                error_code="INVALID_SESSION",
+                message="Malformed session cookie.",
+            )
         return cookie_token
     query_token = websocket.query_params.get("token")
-    if query_token:
-        return query_token.strip()
+    if query_token is not None:
+        if not BEARER_TOKEN_RE.match(query_token):
+            raise DomainError(
+                status_code=401,
+                error_code="INVALID_SESSION",
+                message="Malformed session query token.",
+            )
+        return query_token
     return None
 
 
@@ -138,6 +180,8 @@ async def live_voice_relay(websocket: WebSocket) -> None:
     policy: PolicyService = websocket.app.state.policy_service
     tool_router: ToolRouter = websocket.app.state.tool_router
     ws_limiter: SlidingWindowRateLimiter = websocket.app.state.ws_limiter
+    ws_prompt_limiter: SlidingWindowRateLimiter = websocket.app.state.ws_prompt_limiter
+    client_host = websocket.client.host if websocket.client else "unknown"
     live_connector = getattr(
         websocket.app.state,
         "live_connector",
@@ -150,7 +194,8 @@ async def live_voice_relay(websocket: WebSocket) -> None:
             sessions=sessions,
             token_service=token_service,
         )
-    except DomainError:
+    except DomainError as exc:
+        logger.warning("Rejected unauthenticated WebSocket auth_code=%s", exc.error_code)
         await websocket.close(code=4401, reason="UNAUTHENTICATED")
         return
 
@@ -275,8 +320,8 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     await active_live.send_tool_response(function_responses=responses)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            logger.warning("Gemini Live downlink ended session=%s err=%s", session.session_id, exc)
+        except Exception:
+            logger.exception("Gemini Live downlink ended session=%s", session.session_id)
             await emit(
                 "ERROR",
                 {
@@ -293,15 +338,30 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                 break
 
             if "bytes" in frame and frame["bytes"] is not None:
+                audio_bytes = frame["bytes"]
+                if len(audio_bytes) > MAX_WS_BINARY_BYTES:
+                    await emit(
+                        "ERROR",
+                        {
+                            "error_code": "PAYLOAD_TOO_LARGE",
+                            "message": "Binary audio frame exceeds maximum chunk size.",
+                            "retryable": False,
+                        },
+                    )
+                    continue
                 if live_session is not None:
                     try:
                         await live_session.send_realtime_input(
                             audio=types.Blob(
-                                data=frame["bytes"],
+                                data=audio_bytes,
                                 mime_type="audio/pcm;rate=16000",
                             )
                         )
                     except Exception:
+                        logger.exception(
+                            "Gemini Live audio uplink failed session=%s",
+                            session.session_id,
+                        )
                         await stop_live_session()
                         await emit(
                             "ERROR",
@@ -315,6 +375,16 @@ async def live_voice_relay(websocket: WebSocket) -> None:
 
             raw_text = frame.get("text")
             if raw_text is None:
+                continue
+            if len(raw_text.encode("utf-8")) > MAX_WS_TEXT_BYTES:
+                await emit(
+                    "ERROR",
+                    {
+                        "error_code": "PAYLOAD_TOO_LARGE",
+                        "message": "WebSocket text envelope exceeds maximum size.",
+                        "retryable": False,
+                    },
+                )
                 continue
 
             try:
@@ -332,38 +402,67 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                 )
                 continue
 
-            msg_type = str(msg.get("type", "")).upper()
-            payload = msg.get("payload") if isinstance(msg.get("payload"), dict) else {}
-
-            if msg_type == "PING":
-                await emit("PONG", {"client_ts": payload.get("client_ts")})
+            raw_type = msg.get("type")
+            if isinstance(raw_type, str) and raw_type not in WsClientEventType.__members__:
+                await emit(
+                    "ERROR",
+                    {
+                        "error_code": "UNKNOWN_WS_EVENT",
+                        "message": f"Unsupported message type: {raw_type}",
+                        "retryable": False,
+                    },
+                )
                 continue
 
-            if msg_type == "CONTEXT_UPDATE":
-                raw_mode = payload.get("mode")
-                raw_role = payload.get("role")
-                try:
-                    new_mode = ConsoleMode(str(raw_mode).upper()) if raw_mode else None
-                    new_role = UserRole(str(raw_role).upper()) if raw_role else None
-                except ValueError:
-                    await emit(
-                        "ERROR",
-                        {
-                            "error_code": "INVALID_CONTEXT",
-                            "message": "Invalid console mode or role.",
-                            "retryable": False,
-                        },
+            try:
+                envelope = WsEnvelopeModel.model_validate(msg)
+                payload_model_cls = WS_PAYLOAD_MODELS[envelope.type]
+                validated_payload = payload_model_cls.model_validate(envelope.payload)
+            except ValidationError as exc:
+                first_err = exc.errors()[0]
+                field = ".".join(str(part) for part in first_err.get("loc", [])) or "payload"
+                logger.warning(
+                    "Invalid WebSocket message schema session=%s field=%s",
+                    session.session_id,
+                    field,
+                )
+                await emit(
+                    "ERROR",
+                    {
+                        "error_code": "VALIDATION_ERROR",
+                        "message": f"Invalid WebSocket field: {field}",
+                        "retryable": False,
+                    },
+                )
+                continue
+
+            if isinstance(validated_payload, WsPingPayload):
+                await emit("PONG", {"client_ts": validated_payload.client_ts})
+                continue
+
+            if isinstance(validated_payload, WsContextUpdatePayload):
+                session.update_context(
+                    role=validated_payload.role,
+                    mode=validated_payload.mode,
+                )
+                continue
+
+            if isinstance(validated_payload, WsSessionStartPayload):
+                if validated_payload.role is not None or validated_payload.mode is not None:
+                    session.update_context(
+                        role=validated_payload.role,
+                        mode=validated_payload.mode,
                     )
-                    continue
-                session.update_context(role=new_role, mode=new_mode)
-                continue
-
-            if msg_type == "SESSION_START":
-                client_host = websocket.client.host if websocket.client else "unknown"
-                rate_key = f"ws:{client_host}"
+                ip_rate_key = f"ws:ip:{client_host}"
+                acct_rate_key = f"ws:acct:{session.session_id}"
                 try:
                     ws_limiter.check_allowed(
-                        rate_key,
+                        ip_rate_key,
+                        error_code="WS_RATE_LIMITED",
+                        message="Too many voice session starts. Please wait a moment.",
+                    )
+                    ws_limiter.check_allowed(
+                        acct_rate_key,
                         error_code="WS_RATE_LIMITED",
                         message="Too many voice session starts. Please wait a moment.",
                     )
@@ -377,7 +476,8 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                         },
                     )
                     continue
-                ws_limiter.record(rate_key)
+                ws_limiter.record(ip_rate_key)
+                ws_limiter.record(acct_rate_key)
 
                 await stop_live_session()
                 try:
@@ -407,11 +507,28 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                 )
                 continue
 
-            if msg_type == "SESSION_STOP":
+            if isinstance(validated_payload, WsSessionStopPayload):
                 await stop_live_session()
                 continue
 
-            if msg_type == "TEXT_PROMPT":
+            if isinstance(validated_payload, WsTextPromptPayload):
+                prompt_rate_key = f"ws:prompt:{session.session_id}"
+                try:
+                    ws_prompt_limiter.consume(
+                        prompt_rate_key,
+                        error_code="WS_RATE_LIMITED",
+                        message="Too many voice prompts submitted. Please slow down.",
+                    )
+                except DomainError as exc:
+                    await emit(
+                        "ERROR",
+                        {
+                            "error_code": exc.error_code,
+                            "message": exc.message,
+                            "retryable": True,
+                        },
+                    )
+                    continue
                 if live_session is None:
                     await emit(
                         "ERROR",
@@ -423,20 +540,12 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     )
                     continue
                 try:
-                    prompt_text = clean_plain_text(str(payload.get("text", "")), "text", 500)
-                except ValueError as exc:
-                    await emit(
-                        "ERROR",
-                        {
-                            "error_code": "VALIDATION_ERROR",
-                            "message": str(exc),
-                            "retryable": False,
-                        },
-                    )
-                    continue
-                try:
-                    await live_session.send_realtime_input(text=prompt_text)
+                    await live_session.send_realtime_input(text=validated_payload.text)
                 except Exception:
+                    logger.exception(
+                        "Gemini Live text prompt failed session=%s",
+                        session.session_id,
+                    )
                     await stop_live_session()
                     await emit(
                         "ERROR",
@@ -448,31 +557,16 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     )
                 continue
 
-            if msg_type == "PIN_APPROVAL":
-                raw_decision = str(payload.get("decision", "")).upper()
-                pin = str(payload.get("pin", "")) if payload.get("pin") is not None else None
-                draft_id = str(payload.get("draft_id", ""))
-                quote_hash = (
-                    str(payload.get("quote_hash"))
-                    if payload.get("quote_hash") is not None
-                    else None
-                )
+            if isinstance(validated_payload, WsPinApprovalPayload):
                 try:
-                    try:
-                        decision = ApprovalDecision(raw_decision)
-                    except ValueError as exc:
-                        raise DomainError(
-                            status_code=422,
-                            error_code="INVALID_DECISION",
-                            message="Decision must be APPROVE or REJECT.",
-                        ) from exc
                     updated_draft = policy.resolve_session_draft_decision(
                         session=session,
-                        draft_id=draft_id,
-                        decision=decision,
-                        pin=pin,
-                        quote_hash=quote_hash,
-                        rate_key=f"pin:{session.session_id}",
+                        draft_id=validated_payload.draft_id,
+                        decision=validated_payload.decision,
+                        pin=validated_payload.pin,
+                        quote_hash=validated_payload.quote_hash,
+                        rate_key=f"pin:ip:{client_host}",
+                        account_key="pin:acct:SHOP_OWNER",
                     )
                     tool_router.cancel_approval_timer(session.session_id)
                     await emit(
@@ -493,16 +587,17 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                         },
                     )
                 continue
-
-            await emit(
-                "ERROR",
-                {
-                    "error_code": "UNKNOWN_WS_EVENT",
-                    "message": f"Unsupported message type: {msg_type}",
-                    "retryable": False,
-                },
-            )
     except WebSocketDisconnect:
         pass
+    except Exception:
+        logger.exception("Unhandled WebSocket loop exception session=%s", session.session_id)
+        await emit(
+            "ERROR",
+            {
+                "error_code": "INTERNAL_WS_ERROR",
+                "message": "An unexpected connection error occurred. Please reconnect.",
+                "retryable": True,
+            },
+        )
     finally:
         await stop_live_session()

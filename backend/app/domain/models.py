@@ -1,14 +1,34 @@
-"""Core shared Pydantic models, canonical domain enums, and payload hygiene helpers."""
+"""Core shared Pydantic models, canonical domain enums, and strict schema validation."""
 
+import math
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
 E164_PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 FOUR_DIGIT_PIN_RE = re.compile(r"^\d{4}$")
+CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+ORDER_ID_RE = re.compile(r"^ORD-[A-Za-z0-9-]{2,40}$")
+DRAFT_ID_RE = re.compile(r"^DRF-[A-Za-z0-9-]{2,40}$")
+TARGET_ID_RE = re.compile(r"^(?:ORD|DRF)-[A-Za-z0-9-]{2,40}$")
+QUOTE_HASH_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+TWILIO_SID_RE = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
+ISO_UTC_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$")
+# Structured names/IDs: non-empty, requires a word char, rejects HTML/script chars.
+STRUCTURED_TEXT_RE = re.compile(r"^(?=.*[\w\u0900-\u097F])[^\x00-\x1f\x7f<>{}\[\]\\;=`]+$")
 
 
 def utc_now_iso() -> str:
@@ -16,14 +36,32 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def validate_optional_four_digit_pin(value: str | None) -> str | None:
-    """Validate optional 4-digit numeric Owner PIN consistently across schemas."""
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if not FOUR_DIGIT_PIN_RE.match(cleaned):
-        raise ValueError("PIN must be exactly 4 numeric digits.")
-    return cleaned
+def validate_plain_text(
+    value: Any,
+    field_name: str,
+    max_len: int = 100,
+    *,
+    min_len: int = 1,
+    pattern: re.Pattern[str] | None = None,
+) -> str:
+    """Strictly validate string type, control chars, length bounds, and format without stripping."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string.")
+    if CONTROL_CHAR_RE.search(value):
+        raise ValueError(f"{field_name} must not contain control characters.")
+    if len(value) > max_len:
+        raise ValueError(f"{field_name} must not exceed {max_len} characters.")
+    trimmed = value.strip()
+    if len(trimmed) < min_len:
+        raise ValueError(f"{field_name} must be at least {min_len} non-whitespace characters.")
+    if pattern is not None and not pattern.match(trimmed):
+        raise ValueError(f"{field_name} contains disallowed characters or invalid format.")
+    return trimmed
+
+
+def clean_plain_text(value: Any, field_name: str, max_len: int = 100) -> str:
+    """Backward-compatible strict plain-text validator rejecting disallowed input."""
+    return validate_plain_text(value, field_name, max_len=max_len)
 
 
 def sanitize_payload(data: dict[str, Any]) -> dict[str, Any]:
@@ -39,14 +77,30 @@ def sanitize_payload(data: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
-def clean_plain_text(value: str, field_name: str, max_len: int = 100) -> str:
-    """Normalize whitespace, strip ASCII control characters, and enforce non-empty bounds."""
-    stripped = re.sub(r"[\x00-\x1f\x7f]", "", value).strip()
-    if not stripped:
-        raise ValueError(f"{field_name} must not be empty.")
-    if len(stripped) > max_len:
-        raise ValueError(f"{field_name} must not exceed {max_len} characters.")
-    return stripped
+def validate_optional_four_digit_pin(value: Any) -> str | None:
+    """Validate optional 4-digit numeric Owner PIN strictly without coercing or trimming."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("PIN must be a 4-digit string.")
+    if not FOUR_DIGIT_PIN_RE.match(value):
+        raise ValueError("PIN must be exactly 4 numeric digits.")
+    return value
+
+
+def _validate_finite_number(value: int | float) -> float:
+    if isinstance(value, bool) or not math.isfinite(float(value)):
+        raise ValueError("Numeric value must be finite.")
+    return float(value)
+
+
+FiniteFloat = Annotated[StrictFloat | StrictInt, AfterValidator(_validate_finite_number)]
+
+
+class StrictRequestModel(BaseModel):
+    """Base schema forbidding unknown extra fields across all external inputs."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class UserRole(StrEnum):
@@ -267,17 +321,26 @@ class QuoteDraft(BaseModel):
     finalized_order_id: str | None = None
 
 
-class ApprovalRequest(BaseModel):
+class ApprovalRequest(StrictRequestModel):
     """Request body for POST /api/v1/orders/{target_id}/approval."""
 
     decision: ApprovalDecision
-    pin: str | None = None
-    quote_hash: str | None = None
+    pin: StrictStr | None = None
+    quote_hash: StrictStr | None = None
 
     @field_validator("pin")
     @classmethod
     def _validate_pin(cls, value: str | None) -> str | None:
         return validate_optional_four_digit_pin(value)
+
+    @field_validator("quote_hash")
+    @classmethod
+    def _validate_quote_hash(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not QUOTE_HASH_RE.match(value):
+            raise ValueError("quote_hash must match ^[A-Za-z0-9_-]{4,64}$.")
+        return value
 
 
 class ApprovalResponse(BaseModel):
@@ -289,24 +352,28 @@ class ApprovalResponse(BaseModel):
     order_committed: bool = False
 
 
-class CustomerUpdateRequest(BaseModel):
+class CustomerUpdateRequest(StrictRequestModel):
     """Request body for PATCH /api/v1/orders/{order_id}/customer."""
 
-    customer_name: str
-    customer_phone: str
+    customer_name: StrictStr
+    customer_phone: StrictStr
 
     @field_validator("customer_name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
-        return clean_plain_text(value, "customer_name", max_len=100)
+        return validate_plain_text(
+            value,
+            "customer_name",
+            max_len=100,
+            pattern=STRUCTURED_TEXT_RE,
+        )
 
     @field_validator("customer_phone")
     @classmethod
     def _validate_phone(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not E164_PHONE_RE.match(cleaned):
-            raise ValueError("customer_phone must use E.164 format (e.g., +919876543210).")
-        return cleaned
+        if CONTROL_CHAR_RE.search(value) or not E164_PHONE_RE.match(value):
+            raise ValueError("customer_phone must use strict E.164 format (e.g., +919876543210).")
+        return value
 
 
 class CustomerUpdateResponse(BaseModel):
@@ -327,12 +394,12 @@ class RetryReceiptResponse(BaseModel):
     preview_text: str | None = None
 
 
-class SessionCreateRequest(BaseModel):
+class SessionCreateRequest(StrictRequestModel):
     """Request body for POST /api/v1/auth/session."""
 
     role: UserRole = UserRole.SALESPERSON
     mode: ConsoleMode = ConsoleMode.SHOWROOM
-    pin: str | None = None
+    pin: StrictStr | None = None
 
     @field_validator("pin")
     @classmethod
@@ -340,12 +407,12 @@ class SessionCreateRequest(BaseModel):
         return validate_optional_four_digit_pin(value)
 
 
-class SessionRoleUpdateRequest(BaseModel):
+class SessionRoleUpdateRequest(StrictRequestModel):
     """Request body for POST /api/v1/auth/role."""
 
     role: UserRole
     mode: ConsoleMode | None = None
-    pin: str | None = None
+    pin: StrictStr | None = None
 
     @field_validator("pin")
     @classmethod
@@ -362,4 +429,229 @@ class SessionInfoResponse(BaseModel):
     expires_at: str
     owner_verified: bool
     session_token: str | None = None
+
+
+class WsClientEventType(StrEnum):
+    """Canonical client-to-server WebSocket control message types."""
+
+    PING = "PING"
+    CONTEXT_UPDATE = "CONTEXT_UPDATE"
+    SESSION_START = "SESSION_START"
+    SESSION_STOP = "SESSION_STOP"
+    TEXT_PROMPT = "TEXT_PROMPT"
+    PIN_APPROVAL = "PIN_APPROVAL"
+
+
+class WsEnvelopeModel(StrictRequestModel):
+    """Strict top-level WebSocket text frame envelope."""
+
+    type: WsClientEventType
+    payload: dict[str, Any] = Field(default_factory=dict)
+    ts: StrictStr | None = None
+
+    @field_validator("ts")
+    @classmethod
+    def _validate_ts(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not ISO_UTC_TS_RE.match(value):
+            raise ValueError("ts must use ISO-8601 UTC format.")
+        return value
+
+
+class WsPingPayload(StrictRequestModel):
+    """Strict payload schema for PING WebSocket events."""
+
+    client_ts: FiniteFloat | StrictStr | None = None
+
+    @field_validator("client_ts")
+    @classmethod
+    def _validate_client_ts(cls, value: float | str | None) -> float | str | None:
+        if isinstance(value, str):
+            return validate_plain_text(value, "client_ts", max_len=64)
+        return value
+
+
+class WsSessionStartPayload(StrictRequestModel):
+    """Strict payload schema for SESSION_START WebSocket events."""
+
+    mode: ConsoleMode | None = None
+    role: UserRole | None = None
+
+
+class WsSessionStopPayload(StrictRequestModel):
+    """Strict payload schema for SESSION_STOP WebSocket events."""
+
+
+class WsContextUpdatePayload(StrictRequestModel):
+    """Strict payload schema for CONTEXT_UPDATE WebSocket events."""
+
+    mode: ConsoleMode | None = None
+    role: UserRole | None = None
+
+
+class WsTextPromptPayload(StrictRequestModel):
+    """Strict payload schema for TEXT_PROMPT WebSocket events."""
+
+    text: StrictStr
+
+    @field_validator("text")
+    @classmethod
+    def _validate_text(cls, value: str) -> str:
+        return validate_plain_text(value, "text", max_len=500)
+
+
+class WsPinApprovalPayload(StrictRequestModel):
+    """Strict payload schema for PIN_APPROVAL WebSocket events."""
+
+    draft_id: StrictStr
+    decision: ApprovalDecision
+    pin: StrictStr | None = None
+    quote_hash: StrictStr | None = None
+
+    @field_validator("draft_id")
+    @classmethod
+    def _validate_draft_id(cls, value: str) -> str:
+        if not DRAFT_ID_RE.match(value):
+            raise ValueError("draft_id must match ^DRF-[A-Za-z0-9-]{2,40}$.")
+        return value
+
+    @field_validator("pin")
+    @classmethod
+    def _validate_pin(cls, value: str | None) -> str | None:
+        return validate_optional_four_digit_pin(value)
+
+    @field_validator("quote_hash")
+    @classmethod
+    def _validate_quote_hash(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not QUOTE_HASH_RE.match(value):
+            raise ValueError("quote_hash must match ^[A-Za-z0-9_-]{4,64}$.")
+        return value
+
+
+class CheckSlabInventoryArgs(StrictRequestModel):
+    """Strict tool argument schema for check_slab_inventory."""
+
+    marble_type: StrictStr
+    min_height_inches: FiniteFloat = Field(gt=0, le=1000)
+
+    @field_validator("marble_type")
+    @classmethod
+    def _validate_marble(cls, value: str) -> str:
+        return validate_plain_text(value, "marble_type", max_len=60, pattern=STRUCTURED_TEXT_RE)
+
+
+class CalculateMoortiQuoteArgs(StrictRequestModel):
+    """Strict tool argument schema for calculate_moorti_quote."""
+
+    deity_name: StrictStr
+    size_inches: FiniteFloat = Field(gt=0, le=500)
+    marble_type: StrictStr
+    intricacy_tier: IntricacyTier = IntricacyTier.STANDARD
+    discount_pct: FiniteFloat = Field(default=0.0, ge=0.0, le=100.0)
+
+    @field_validator("deity_name")
+    @classmethod
+    def _validate_deity(cls, value: str) -> str:
+        return validate_plain_text(value, "deity_name", max_len=80, pattern=STRUCTURED_TEXT_RE)
+
+    @field_validator("marble_type")
+    @classmethod
+    def _validate_marble(cls, value: str) -> str:
+        return validate_plain_text(value, "marble_type", max_len=60, pattern=STRUCTURED_TEXT_RE)
+
+
+class RequestOwnerApprovalArgs(StrictRequestModel):
+    """Strict tool argument schema for request_owner_approval."""
+
+    draft_id: StrictStr | None = None
+    discount_pct: FiniteFloat = Field(ge=0.0, le=100.0)
+    reason: StrictStr = "Customer requested higher discount."
+
+    @field_validator("draft_id")
+    @classmethod
+    def _validate_draft_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not DRAFT_ID_RE.match(value):
+            raise ValueError("draft_id must match ^DRF-[A-Za-z0-9-]{2,40}$.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def _validate_reason(cls, value: str) -> str:
+        return validate_plain_text(value, "reason", max_len=300)
+
+
+class FinalizeOrderArgs(StrictRequestModel):
+    """Strict tool argument schema for finalize_order_and_receipt."""
+
+    draft_id: StrictStr | None = None
+    customer_name: StrictStr
+    customer_phone: StrictStr
+    assigned_karigar: StrictStr = "Mahesh Kumawat"
+
+    @field_validator("draft_id")
+    @classmethod
+    def _validate_draft_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not DRAFT_ID_RE.match(value):
+            raise ValueError("draft_id must match ^DRF-[A-Za-z0-9-]{2,40}$.")
+        return value
+
+    @field_validator("customer_name")
+    @classmethod
+    def _validate_customer_name(cls, value: str) -> str:
+        return validate_plain_text(
+            value,
+            "customer_name",
+            max_len=100,
+            pattern=STRUCTURED_TEXT_RE,
+        )
+
+    @field_validator("customer_phone")
+    @classmethod
+    def _validate_customer_phone(cls, value: str) -> str:
+        if CONTROL_CHAR_RE.search(value) or not E164_PHONE_RE.match(value):
+            raise ValueError("customer_phone must use strict E.164 format (e.g., +919876543210).")
+        return value
+
+    @field_validator("assigned_karigar")
+    @classmethod
+    def _validate_karigar(cls, value: str) -> str:
+        return validate_plain_text(
+            value,
+            "assigned_karigar",
+            max_len=80,
+            pattern=STRUCTURED_TEXT_RE,
+        )
+
+
+class UpdateKarigarStageArgs(StrictRequestModel):
+    """Strict tool argument schema for update_karigar_stage."""
+
+    order_id: StrictStr
+    to_stage: CarvingStage
+    karigar_name: StrictStr
+    voice_transcript: StrictStr | None = None
+
+    @field_validator("order_id")
+    @classmethod
+    def _validate_order_ref(cls, value: str) -> str:
+        return validate_plain_text(value, "order_id", max_len=60, pattern=STRUCTURED_TEXT_RE)
+
+    @field_validator("karigar_name")
+    @classmethod
+    def _validate_karigar_name(cls, value: str) -> str:
+        return validate_plain_text(value, "karigar_name", max_len=80, pattern=STRUCTURED_TEXT_RE)
+
+    @field_validator("voice_transcript")
+    @classmethod
+    def _validate_transcript(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_plain_text(value, "voice_transcript", max_len=300)
 

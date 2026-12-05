@@ -1,21 +1,26 @@
 """Deterministic server-side execution router for Gemini Live function calls."""
 
 import asyncio
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from pydantic import BaseModel, ValidationError
+
 from backend.app.domain.models import (
-    E164_PHONE_RE,
     ApprovalStatus,
     ArtisanStageLog,
+    CalculateMoortiQuoteArgs,
     CarvingStage,
+    CheckSlabInventoryArgs,
     DomainError,
-    IntricacyTier,
+    FinalizeOrderArgs,
     MoortiOrder,
     ReceiptStatus,
-    clean_plain_text,
+    RequestOwnerApprovalArgs,
+    UpdateKarigarStageArgs,
     utc_now_iso,
 )
 from backend.app.domain.policy import PolicyService
@@ -25,6 +30,7 @@ from backend.app.repositories.base import DatabaseRepository
 from backend.app.services.session_manager import SessionManager, SessionPolicyState
 from backend.app.services.whatsapp import WhatsAppService
 
+logger = logging.getLogger(__name__)
 EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
@@ -134,30 +140,58 @@ class ToolRouter:
                 },
             )
             return {"ok": False, "error_code": exc.error_code, "message": exc.message}
-        except Exception as exc:
+        except Exception:
+            logger.exception(
+                "Unexpected error executing tool=%s session=%s",
+                name,
+                session.session_id,
+            )
             await emit(
                 "TOOL_EVENT",
                 {
                     "tool_name": name,
                     "status": "FAILED",
-                    "summary": "Tool execution failed.",
+                    "summary": "An internal tool error occurred.",
                 },
             )
-            return {"ok": False, "error_code": "TOOL_EXECUTION_ERROR", "message": str(exc)}
+            return {
+                "ok": False,
+                "error_code": "TOOL_EXECUTION_ERROR",
+                "message": "An internal tool error occurred. Please try again.",
+            }
+
+    @staticmethod
+    def _validate_args(schema_cls: type[BaseModel], args: Any) -> Any:
+        if not isinstance(args, dict):
+            raise DomainError(
+                status_code=422,
+                error_code="VALIDATION_ERROR",
+                message="Tool arguments must be a JSON object.",
+            )
+        try:
+            return schema_cls.model_validate(args)
+        except ValidationError as exc:
+            first_err = exc.errors()[0]
+            field = ".".join(str(part) for part in first_err.get("loc", [])) or "args"
+            logger.warning(
+                "Tool argument validation failed schema=%s field=%s",
+                schema_cls.__name__,
+                field,
+            )
+            raise DomainError(
+                status_code=422,
+                error_code="VALIDATION_ERROR",
+                message=f"Invalid {field}: input failed schema validation.",
+            ) from exc
 
     async def _handle_check_slab_inventory(
         self,
         args: dict[str, Any],
         emit: EventEmitter,
     ) -> dict[str, Any]:
-        marble_type = clean_plain_text(str(args.get("marble_type", "")), "marble_type", 60)
-        min_height = float(args.get("min_height_inches", 0))
-        if min_height <= 0:
-            raise DomainError(
-                status_code=422,
-                error_code="INVALID_DIMENSIONS",
-                message="min_height_inches must be positive.",
-            )
+        validated: CheckSlabInventoryArgs = self._validate_args(CheckSlabInventoryArgs, args)
+        marble_type = validated.marble_type
+        min_height = validated.min_height_inches
 
         exact, alternatives = await self._repo.find_matching_slabs(
             marble_type=marble_type,
@@ -185,23 +219,14 @@ class ToolRouter:
         session: SessionPolicyState,
         emit: EventEmitter,
     ) -> dict[str, Any]:
-        deity_name = clean_plain_text(str(args.get("deity_name", "")), "deity_name", 80)
-        marble_type = clean_plain_text(str(args.get("marble_type", "")), "marble_type", 60)
-        size_inches = float(args.get("size_inches", 0))
-        discount_pct = float(args.get("discount_pct", 0.0))
-        if size_inches <= 0 or not (0.0 <= discount_pct <= 100.0):
-            raise DomainError(
-                status_code=422,
-                error_code="INVALID_QUOTE_PARAMETERS",
-                message="size_inches must be > 0 and discount_pct between 0 and 100.",
-            )
-
-        raw_tier = str(args.get("intricacy_tier", "STANDARD")).strip().upper()
-        tier = (
-            IntricacyTier(raw_tier)
-            if raw_tier in IntricacyTier.__members__
-            else IntricacyTier.STANDARD
+        validated: CalculateMoortiQuoteArgs = self._validate_args(
+            CalculateMoortiQuoteArgs, args
         )
+        deity_name = validated.deity_name
+        marble_type = validated.marble_type
+        size_inches = validated.size_inches
+        discount_pct = validated.discount_pct
+        tier = validated.intricacy_tier
 
         exact, _ = await self._repo.find_matching_slabs(
             marble_type=marble_type,
@@ -258,11 +283,20 @@ class ToolRouter:
         session: SessionPolicyState,
         emit: EventEmitter,
     ) -> dict[str, Any]:
+        validated: RequestOwnerApprovalArgs = self._validate_args(
+            RequestOwnerApprovalArgs, args
+        )
         if session.active_draft is None:
             raise DomainError(
                 status_code=404,
                 error_code="NO_ACTIVE_DRAFT",
                 message="Calculate a quote before requesting Shop Owner approval.",
+            )
+        if validated.draft_id and validated.draft_id != session.active_draft.draft_id:
+            raise DomainError(
+                status_code=403,
+                error_code="RESOURCE_OWNERSHIP_DENIED",
+                message="Draft does not belong to this active session.",
             )
         draft = session.begin_approval_window(self._policy.approval_timeout_seconds)
         self._schedule_approval_timeout(session=session, draft_id=draft.draft_id, emit=emit)
@@ -280,7 +314,7 @@ class ToolRouter:
                 "quoted_amount": draft.quoted_amount,
                 "timeout_seconds": self._policy.approval_timeout_seconds,
                 "quote_hash": draft.quote_hash,
-                "reason": str(args.get("reason", "Customer requested higher discount.")),
+                "reason": validated.reason,
             },
         )
         await emit(
@@ -309,6 +343,7 @@ class ToolRouter:
         session: SessionPolicyState,
         emit: EventEmitter,
     ) -> dict[str, Any]:
+        validated: FinalizeOrderArgs = self._validate_args(FinalizeOrderArgs, args)
         if session.active_draft is None:
             raise DomainError(
                 status_code=404,
@@ -316,6 +351,12 @@ class ToolRouter:
                 message="No active quote draft found to finalize.",
             )
         draft = session.active_draft
+        if validated.draft_id and validated.draft_id != draft.draft_id:
+            raise DomainError(
+                status_code=403,
+                error_code="RESOURCE_OWNERSHIP_DENIED",
+                message="Draft does not belong to this active session.",
+            )
         if draft.finalized_order_id is not None:
             raise DomainError(
                 status_code=409,
@@ -334,21 +375,9 @@ class ToolRouter:
 
         self._policy.assert_order_can_finalize(draft=draft, role=session.role)
 
-        customer_name = clean_plain_text(str(args.get("customer_name", "")), "customer_name", 100)
-        customer_phone = str(args.get("customer_phone", "")).strip()
-
-        if not E164_PHONE_RE.match(customer_phone):
-            raise DomainError(
-                status_code=422,
-                error_code="INVALID_PHONE",
-                message="customer_phone must use E.164 format (e.g., +919876543210).",
-            )
-
-        assigned_karigar = clean_plain_text(
-            str(args.get("assigned_karigar") or "Mahesh Kumawat"),
-            "assigned_karigar",
-            80,
-        )
+        customer_name = validated.customer_name
+        customer_phone = validated.customer_phone
+        assigned_karigar = validated.assigned_karigar
         now_iso = utc_now_iso()
         order_id = f"ORD-{datetime.now(UTC).year}-{uuid.uuid4().hex[:5].upper()}"
         log_id = f"LOG-{uuid.uuid4().hex[:8].upper()}"
@@ -463,22 +492,13 @@ class ToolRouter:
         session: SessionPolicyState,
         emit: EventEmitter,
     ) -> dict[str, Any]:
-        order_ref = clean_plain_text(str(args.get("order_id", "")), "order_id", 60)
-        raw_stage = str(args.get("to_stage", "")).strip().upper()
-        try:
-            target_stage = CarvingStage(raw_stage)
-        except ValueError as exc:
-            raise DomainError(
-                status_code=422,
-                error_code="INVALID_STAGE",
-                message=f"Unknown carving stage: {raw_stage}",
-            ) from exc
-
-        karigar_name = clean_plain_text(str(args.get("karigar_name", "")), "karigar_name", 80)
-        voice_transcript = clean_plain_text(
-            str(args.get("voice_transcript") or f"Move {order_ref} to {target_stage.value}"),
-            "voice_transcript",
-            300,
+        validated: UpdateKarigarStageArgs = self._validate_args(UpdateKarigarStageArgs, args)
+        order_ref = validated.order_id
+        target_stage = validated.to_stage
+        karigar_name = validated.karigar_name
+        voice_transcript = (
+            validated.voice_transcript
+            or f"Move {order_ref} to {target_stage.value}"
         )
 
         order = await self._repo.get_order(order_ref)

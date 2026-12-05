@@ -27,6 +27,7 @@ export interface ConsoleState {
   slabsLoading: boolean;
   orders: MoortiOrder[];
   ordersLoading: boolean;
+  hydrateError: string | null;
 
   activeQuote: ActiveQuoteState | null;
   approvalGate: ApprovalGateState | null;
@@ -42,6 +43,9 @@ export interface ConsoleState {
   selectedOrderForAudit: MoortiOrder | null;
   auditLogs: ArtisanStageLog[];
   auditLogsLoading: boolean;
+  auditLogsError: string | null;
+
+  feedbackBanner: { tone: "success" | "danger"; message: string } | null;
 
   quotePulseTick: number;
   highlightedOrderId: string | null;
@@ -58,6 +62,7 @@ export const initialConsoleState: ConsoleState = {
   slabsLoading: false,
   orders: [],
   ordersLoading: false,
+  hydrateError: null,
 
   activeQuote: null,
   approvalGate: null,
@@ -73,6 +78,9 @@ export const initialConsoleState: ConsoleState = {
   selectedOrderForAudit: null,
   auditLogs: [],
   auditLogsLoading: false,
+  auditLogsError: null,
+
+  feedbackBanner: null,
 
   quotePulseTick: 0,
   highlightedOrderId: null,
@@ -86,7 +94,7 @@ export type ConsoleAction =
   | { type: "SESSION_UPDATED"; session: SessionInfoResponse | null }
   | { type: "HYDRATE_LOADING" }
   | { type: "HYDRATE_DATA"; slabs: MarbleSlab[]; orders: MoortiOrder[] }
-  | { type: "HYDRATE_ERROR" }
+  | { type: "HYDRATE_ERROR"; message?: string }
   | { type: "SET_VOICE_STATUS"; status: VoiceConnectionState; reconnectAttempt?: number }
   | { type: "SET_AUDIO_ACTIVITY"; activity: AudioActivityState }
   | { type: "SET_MIC_RMS"; rms: number }
@@ -94,7 +102,10 @@ export type ConsoleAction =
   | { type: "SET_VOICE_ERROR"; message: string | null }
   | { type: "OPEN_AUDIT_DRAWER"; order: MoortiOrder }
   | { type: "SET_AUDIT_LOGS"; logs: ArtisanStageLog[] }
+  | { type: "SET_AUDIT_ERROR"; message: string }
   | { type: "CLOSE_AUDIT_DRAWER" }
+  | { type: "SET_FEEDBACK"; tone: "success" | "danger"; message: string }
+  | { type: "CLEAR_FEEDBACK" }
   | { type: "APPLY_CUSTOMER_UPDATE"; order_id: string; customer_name: string; customer_phone: string; updated_at: string }
   | { type: "APPLY_RECEIPT_UPDATE"; order_id: string; receipt_status: ReceiptStatus; preview_text?: string | null; error_message?: string | null }
   | { type: "APPLY_MANUAL_APPROVAL"; target_id: string; approval_status: ApprovalStatus }
@@ -199,7 +210,7 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
         audioActivity: action.session ? state.audioActivity : "IDLE",
       };
     case "HYDRATE_LOADING":
-      return { ...state, slabsLoading: true, ordersLoading: true };
+      return { ...state, slabsLoading: true, ordersLoading: true, hydrateError: null };
     case "HYDRATE_DATA":
       return {
         ...state,
@@ -207,9 +218,15 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
         orders: action.orders,
         slabsLoading: false,
         ordersLoading: false,
+        hydrateError: null,
       };
     case "HYDRATE_ERROR":
-      return { ...state, slabsLoading: false, ordersLoading: false };
+      return {
+        ...state,
+        slabsLoading: false,
+        ordersLoading: false,
+        hydrateError: action.message ?? "Unable to load workshop orders and slab inventory.",
+      };
     case "SET_VOICE_STATUS":
       return {
         ...state,
@@ -230,11 +247,37 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
         selectedOrderForAudit: action.order,
         auditLogs: [],
         auditLogsLoading: true,
+        auditLogsError: null,
       };
     case "SET_AUDIT_LOGS":
-      return { ...state, auditLogs: action.logs, auditLogsLoading: false };
+      return {
+        ...state,
+        auditLogs: action.logs,
+        auditLogsLoading: false,
+        auditLogsError: null,
+      };
+    case "SET_AUDIT_ERROR":
+      return {
+        ...state,
+        auditLogs: [],
+        auditLogsLoading: false,
+        auditLogsError: action.message,
+      };
     case "CLOSE_AUDIT_DRAWER":
-      return { ...state, selectedOrderForAudit: null, auditLogs: [], auditLogsLoading: false };
+      return {
+        ...state,
+        selectedOrderForAudit: null,
+        auditLogs: [],
+        auditLogsLoading: false,
+        auditLogsError: null,
+      };
+    case "SET_FEEDBACK":
+      return {
+        ...state,
+        feedbackBanner: { tone: action.tone, message: action.message },
+      };
+    case "CLEAR_FEEDBACK":
+      return { ...state, feedbackBanner: null };
     case "APPLY_CUSTOMER_UPDATE":
       return {
         ...state,

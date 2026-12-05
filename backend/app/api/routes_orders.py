@@ -2,12 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 
 from backend.app.ai.tool_router import ToolRouter
 from backend.app.api.deps import (
     client_rate_key,
     enforce_read_rate_limit,
+    enforce_user_action_rate_limit,
+    get_app_settings,
     get_policy_service,
     get_repo,
     get_session_manager,
@@ -15,6 +17,7 @@ from backend.app.api.deps import (
     get_whatsapp_service,
     require_authenticated_session,
 )
+from backend.app.config import Settings
 from backend.app.domain.models import (
     ApprovalDecision,
     ApprovalRequest,
@@ -32,6 +35,7 @@ from backend.app.domain.models import (
     utc_now_iso,
 )
 from backend.app.domain.policy import PolicyService
+from backend.app.domain.rate_limit import RateLimitStatus
 from backend.app.repositories.base import DatabaseRepository
 from backend.app.services.session_manager import SessionManager, SessionPolicyState
 from backend.app.services.whatsapp import WhatsAppService
@@ -39,17 +43,37 @@ from backend.app.services.whatsapp import WhatsAppService
 router = APIRouter(prefix="/api/v1/orders", tags=["orders"])
 
 
+OrderIdPath = Annotated[
+    str,
+    Path(min_length=6, max_length=44, pattern=r"^ORD-[A-Za-z0-9-]{2,40}$"),
+]
+TargetIdPath = Annotated[
+    str,
+    Path(min_length=6, max_length=44, pattern=r"^(?:ORD|DRF)-[A-Za-z0-9-]{2,40}$"),
+]
+
+
 @router.get("", response_model=OrderListResponse)
 async def list_orders(
     _session: Annotated[SessionPolicyState, Depends(require_authenticated_session)],
-    _rate_limit: Annotated[None, Depends(enforce_read_rate_limit)],
+    _rate_limit: Annotated[RateLimitStatus, Depends(enforce_read_rate_limit)],
     repo: Annotated[DatabaseRepository, Depends(get_repo)],
     stage: CarvingStage | None = None,
-    karigar: str | None = Query(default=None, max_length=80),
+    karigar: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=80,
+        pattern=r"^[^\x00-\x1f\x7f<>{}\[\]\\;=`]*\w[^\x00-\x1f\x7f<>{}\[\]\\;=`]*$",
+    ),
     approval_status: ApprovalStatus | None = None,
-    q: str | None = Query(default=None, max_length=80),
+    q: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=80,
+        pattern=r"^[^\x00-\x1f\x7f]*\S[^\x00-\x1f\x7f]*$",
+    ),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=100_000),
 ) -> OrderListResponse:
     """Hydrate Karigar Stage Board orders sorted by most recently updated."""
     items, total = await repo.list_orders(
@@ -71,12 +95,12 @@ async def list_orders(
 
 @router.get("/{order_id}/logs", response_model=StageLogListResponse)
 async def list_order_logs(
-    order_id: str,
+    order_id: OrderIdPath,
     _session: Annotated[SessionPolicyState, Depends(require_authenticated_session)],
-    _rate_limit: Annotated[None, Depends(enforce_read_rate_limit)],
+    _rate_limit: Annotated[RateLimitStatus, Depends(enforce_read_rate_limit)],
     repo: Annotated[DatabaseRepository, Depends(get_repo)],
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=100_000),
 ) -> StageLogListResponse:
     """Return immutable chronological carving stage logs for a specific order."""
     order = await repo.get_order(order_id)
@@ -101,9 +125,11 @@ async def list_order_logs(
 @router.post("/{target_id}/approval", response_model=ApprovalResponse)
 async def submit_manual_approval(
     request: Request,
-    target_id: str,
+    target_id: TargetIdPath,
     body: ApprovalRequest,
     session: Annotated[SessionPolicyState, Depends(require_authenticated_session)],
+    _rate_limit: Annotated[RateLimitStatus, Depends(enforce_user_action_rate_limit)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
     repo: Annotated[DatabaseRepository, Depends(get_repo)],
     policy: Annotated[PolicyService, Depends(get_policy_service)],
     sessions: Annotated[SessionManager, Depends(get_session_manager)],
@@ -117,7 +143,8 @@ async def submit_manual_approval(
             message="Only Shop Owner role context may approve or reject out-of-policy discounts.",
         )
 
-    rate_key = f"pin:{session.session_id or client_rate_key(request)}"
+    rate_key = f"pin:ip:{client_rate_key(request, settings)}"
+    account_key = "pin:acct:SHOP_OWNER"
     now_iso = utc_now_iso()
 
     # 1. Enforce session ownership if target_id corresponds to an active draft.
@@ -129,6 +156,7 @@ async def submit_manual_approval(
             pin=body.pin,
             quote_hash=body.quote_hash,
             rate_key=rate_key,
+            account_key=account_key,
         )
         tool_router.cancel_approval_timer(session.session_id)
         return ApprovalResponse(
@@ -147,7 +175,12 @@ async def submit_manual_approval(
         )
 
     if body.decision == ApprovalDecision.APPROVE:
-        policy.authorize_pin_approval(role=session.role, pin=body.pin, rate_key=rate_key)
+        policy.authorize_pin_approval(
+            role=session.role,
+            pin=body.pin,
+            rate_key=rate_key,
+            account_key=account_key,
+        )
     approved = body.decision == ApprovalDecision.APPROVE
 
     # 2. Fallback to persisted order lookup if target_id is an order_id.
@@ -181,9 +214,10 @@ async def submit_manual_approval(
 
 @router.patch("/{order_id}/customer", response_model=CustomerUpdateResponse)
 async def update_order_customer(
-    order_id: str,
+    order_id: OrderIdPath,
     body: CustomerUpdateRequest,
     session: Annotated[SessionPolicyState, Depends(require_authenticated_session)],
+    _rate_limit: Annotated[RateLimitStatus, Depends(enforce_user_action_rate_limit)],
     repo: Annotated[DatabaseRepository, Depends(get_repo)],
 ) -> CustomerUpdateResponse:
     """Correct customer name or E.164 phone number prior to receipt retry."""
@@ -211,8 +245,9 @@ async def update_order_customer(
 
 @router.post("/{order_id}/retry-receipt", response_model=RetryReceiptResponse)
 async def retry_order_receipt(
-    order_id: str,
+    order_id: OrderIdPath,
     session: Annotated[SessionPolicyState, Depends(require_authenticated_session)],
+    _rate_limit: Annotated[RateLimitStatus, Depends(enforce_user_action_rate_limit)],
     repo: Annotated[DatabaseRepository, Depends(get_repo)],
     policy: Annotated[PolicyService, Depends(get_policy_service)],
     sessions: Annotated[SessionManager, Depends(get_session_manager)],

@@ -7,9 +7,17 @@ from urllib.parse import parse_qsl
 from fastapi import APIRouter, Depends, Header, Query, Request
 from twilio.request_validator import RequestValidator
 
-from backend.app.api.deps import get_app_settings, get_repo
+from backend.app.api.deps import enforce_public_rate_limit, get_app_settings, get_repo
 from backend.app.config import Settings
-from backend.app.domain.models import DomainError, ReceiptStatus, utc_now_iso
+from backend.app.domain.models import (
+    CONTROL_CHAR_RE,
+    ORDER_ID_RE,
+    TWILIO_SID_RE,
+    DomainError,
+    ReceiptStatus,
+    utc_now_iso,
+)
+from backend.app.domain.rate_limit import RateLimitStatus
 from backend.app.repositories.base import DatabaseRepository
 
 logger = logging.getLogger(__name__)
@@ -41,13 +49,27 @@ def _reconstruct_canonical_url(request: Request) -> str:
     return f"{proto}://{host}{path}{query}"
 
 
+MAX_WEBHOOK_BODY_BYTES = 16_384
+
+
 @router.post("/status")
 async def twilio_whatsapp_status_callback(
     request: Request,
+    _rate_limit: Annotated[RateLimitStatus, Depends(enforce_public_rate_limit)],
     settings: Annotated[Settings, Depends(get_app_settings)],
     repo: Annotated[DatabaseRepository, Depends(get_repo)],
-    order_id: str | None = Query(default=None, max_length=60),
-    x_twilio_signature: str | None = Header(default=None, alias="X-Twilio-Signature"),
+    order_id: str | None = Query(
+        default=None,
+        min_length=6,
+        max_length=44,
+        pattern=r"^ORD-[A-Za-z0-9-]{2,40}$",
+    ),
+    x_twilio_signature: str | None = Header(
+        default=None,
+        alias="X-Twilio-Signature",
+        min_length=1,
+        max_length=128,
+    ),
 ) -> dict[str, str]:
     """Verify X-Twilio-Signature and idempotently update order WhatsApp receipt status."""
     if not settings.twilio_webhook_auth_enabled:
@@ -63,15 +85,52 @@ async def twilio_whatsapp_status_callback(
             error_code="WEBHOOK_NOT_CONFIGURED",
             message="Twilio webhook verification token is not configured.",
         )
-    if not x_twilio_signature:
+    if not x_twilio_signature or CONTROL_CHAR_RE.search(x_twilio_signature):
         raise DomainError(
             status_code=403,
             error_code="INVALID_TWILIO_SIGNATURE",
-            message="Missing X-Twilio-Signature header.",
+            message="Missing or invalid X-Twilio-Signature header.",
         )
 
-    raw_body = (await request.body()).decode("utf-8")
-    params = dict(parse_qsl(raw_body, keep_blank_values=True))
+    raw_bytes = await request.body()
+    if len(raw_bytes) > MAX_WEBHOOK_BODY_BYTES:
+        raise DomainError(
+            status_code=400,
+            error_code="BODY_TOO_LARGE",
+            message="Webhook payload exceeds maximum allowed size.",
+        )
+    try:
+        raw_body = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise DomainError(
+            status_code=400,
+            error_code="MALFORMED_FORM_BODY",
+            message="Webhook body must be valid UTF-8.",
+        ) from exc
+
+    parsed_pairs = parse_qsl(raw_body, keep_blank_values=True)
+    params: dict[str, str] = {}
+    for key, val in parsed_pairs:
+        if CONTROL_CHAR_RE.search(key) or CONTROL_CHAR_RE.search(val):
+            raise DomainError(
+                status_code=422,
+                error_code="VALIDATION_ERROR",
+                message="Webhook parameters must not contain control characters.",
+            )
+        if len(key) > 64 or len(val) > 256:
+            raise DomainError(
+                status_code=422,
+                error_code="VALIDATION_ERROR",
+                message="Webhook field length exceeds schema bounds.",
+            )
+        if key in params:
+            raise DomainError(
+                status_code=422,
+                error_code="DUPLICATE_FORM_FIELD",
+                message=f"Duplicate webhook parameter: {key}",
+            )
+        params[key] = val
+
     canonical_url = _reconstruct_canonical_url(request)
 
     validator = RequestValidator(auth_token)
@@ -82,15 +141,23 @@ async def twilio_whatsapp_status_callback(
             message="Invalid Twilio request signature.",
         )
 
-    target_order_id = (order_id or params.get("order_id") or "").strip()
-    if not target_order_id:
+    target_order_id = order_id if order_id is not None else params.get("order_id", "")
+    if not target_order_id or not ORDER_ID_RE.match(target_order_id):
         raise DomainError(
             status_code=422,
-            error_code="MISSING_ORDER_ID",
-            message="order_id is required on Twilio status callback.",
+            error_code="INVALID_ORDER_ID",
+            message="order_id must match ^ORD-[A-Za-z0-9-]{2,40}$.",
         )
 
-    raw_status = params.get("MessageStatus", "").strip().lower()
+    message_sid = params.get("MessageSid")
+    if message_sid is not None and not TWILIO_SID_RE.match(message_sid):
+        raise DomainError(
+            status_code=422,
+            error_code="INVALID_MESSAGE_SID",
+            message="MessageSid must match ^[A-Za-z0-9_-]{2,64}$.",
+        )
+
+    raw_status = params.get("MessageStatus", "")
     mapped_status = TWILIO_STATUS_MAP.get(raw_status)
     if mapped_status is None:
         raise DomainError(

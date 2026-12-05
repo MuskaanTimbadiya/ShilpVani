@@ -6,7 +6,7 @@ import type {
   ReceiptStatus,
   UserRole,
 } from "../types/contracts";
-import { formatInr, isValidE164Phone } from "../utils/formatters";
+import { formatInr, isValidE164Phone, isValidStructuredName } from "../utils/formatters";
 import { StatusBadge, type BadgeTone } from "./StatusBadge";
 
 interface ActiveQuoteCardProps {
@@ -59,6 +59,7 @@ export function ActiveQuoteCard({
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
+  const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [isSavingCustomer, setIsSavingCustomer] = useState(false);
   const [isRetryingReceipt, setIsRetryingReceipt] = useState(false);
 
@@ -76,6 +77,7 @@ export function ActiveQuoteCard({
       setEditName(quote.customer_name ?? "");
       setEditPhone(quote.customer_phone ?? "");
       setEditError(null);
+      setStatusFeedback(null);
     }
   }, [quote?.order_id, quote?.customer_name, quote?.customer_phone, quote]);
 
@@ -110,17 +112,20 @@ export function ActiveQuoteCard({
     }
     const trimmedName = editName.trim();
     const trimmedPhone = editPhone.trim();
-    if (!trimmedName) {
-      setEditError("Customer name is required.");
+    if (!isValidStructuredName(editName, 100)) {
+      setEditError(
+        "Enter a valid customer name (1–100 characters, without control characters or HTML symbols)."
+      );
       return;
     }
-    if (!isValidE164Phone(trimmedPhone)) {
+    if (!isValidE164Phone(editPhone) || editPhone !== trimmedPhone) {
       setEditError("Enter WhatsApp number in E.164 format (e.g., +919829012345).");
       return;
     }
 
     setIsSavingCustomer(true);
     setEditError(null);
+    setStatusFeedback(null);
     try {
       const updated = await updateOrderCustomer(quote.order_id, {
         customer_name: trimmedName,
@@ -128,6 +133,7 @@ export function ActiveQuoteCard({
       });
       onCustomerUpdated(updated);
       setIsEditingCustomer(false);
+      setStatusFeedback("Customer contact saved.");
     } catch (err: unknown) {
       // Never wipe user-typed fields when save fails.
       setEditError(err instanceof Error ? err.message : "Failed to save customer info.");
@@ -141,6 +147,7 @@ export function ActiveQuoteCard({
       return;
     }
     setIsRetryingReceipt(true);
+    setStatusFeedback(null);
     try {
       const res = await retryOrderReceipt(quote.order_id);
       onReceiptUpdated({
@@ -152,6 +159,11 @@ export function ActiveQuoteCard({
             ? "WhatsApp delivery failed. Check number and retry."
             : null,
       });
+      if (res.receipt_status === "SENT") {
+        setStatusFeedback("WhatsApp receipt sent.");
+      } else if (res.receipt_status === "MOCK_SENT") {
+        setStatusFeedback("WhatsApp receipt preview generated (Sandbox).");
+      }
     } catch (err: unknown) {
       onReceiptUpdated({
         order_id: quote.order_id,
@@ -225,17 +237,27 @@ export function ActiveQuoteCard({
         </div>
       </div>
 
-      <div className="mt-3 border-t border-border-subtle pt-3">
+      <div className="mt-3 min-w-0 border-t border-border-subtle pt-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs">
+          <div className="min-w-0 break-words text-xs">
             <span className="text-ink-muted">Customer: </span>
             <span className="font-medium text-ink-primary">
               {quote.customer_name ?? "Pending voice capture"}
             </span>
             {quote.customer_phone ? (
-              <span className="tabular-nums-mono ml-2 text-ink-secondary">
-                {quote.customer_phone}
-              </span>
+              isValidE164Phone(quote.customer_phone) ? (
+                <a
+                  href={`tel:${quote.customer_phone}`}
+                  aria-label={`Call ${quote.customer_name ?? "customer"} at ${quote.customer_phone}`}
+                  className="tabular-nums-mono ml-2 inline-block text-voice-live underline decoration-border-strong underline-offset-2 hover:opacity-85"
+                >
+                  {quote.customer_phone}
+                </a>
+              ) : (
+                <span className="tabular-nums-mono ml-2 text-ink-secondary">
+                  {quote.customer_phone}
+                </span>
+              )
             ) : null}
           </div>
 
@@ -243,8 +265,15 @@ export function ActiveQuoteCard({
             {quote.order_id && canEditOrSend ? (
               <button
                 type="button"
-                onClick={() => setIsEditingCustomer((v) => !v)}
-                className="min-h-[32px] rounded-control border border-border-strong bg-surface-inset px-2.5 text-xs font-medium text-ink-secondary hover:text-ink-primary"
+                onClick={() => {
+                  if (isEditingCustomer) {
+                    setEditName(quote.customer_name ?? "");
+                    setEditPhone(quote.customer_phone ?? "");
+                    setEditError(null);
+                  }
+                  setIsEditingCustomer((v) => !v);
+                }}
+                className="min-h-[36px] rounded-control border border-border-strong bg-surface-inset px-2.5 text-xs font-medium text-ink-secondary hover:text-ink-primary"
               >
                 {isEditingCustomer ? "Cancel" : "Edit"}
               </button>
@@ -255,6 +284,15 @@ export function ActiveQuoteCard({
             />
           </div>
         </div>
+
+        {statusFeedback ? (
+          <p
+            role="status"
+            className="mt-2 rounded-control border border-status-success/40 bg-[var(--status-success-tint)] px-2.5 py-1.5 text-xs font-medium text-status-success"
+          >
+            {statusFeedback}
+          </p>
+        ) : null}
 
         {isEditingCustomer && quote.order_id ? (
           <div className="mt-3 space-y-2 rounded-control border border-border-strong bg-surface-inset p-3">

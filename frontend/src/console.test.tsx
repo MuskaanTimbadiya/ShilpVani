@@ -1,12 +1,16 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { vi } from "vitest";
+import App from "./App";
 import { PcmPlayer } from "./audio/pcmPlayer";
 import { ActiveQuoteCard } from "./components/ActiveQuoteCard";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { HeaderBar } from "./components/HeaderBar";
 import { KarigarStageBoard } from "./components/KarigarStageBoard";
 import { OwnerApprovalModal } from "./components/OwnerApprovalModal";
 import { SlabInventoryTable } from "./components/SlabInventoryTable";
 import { StageAuditDrawer } from "./components/StageAuditDrawer";
 import { HINGLISH_SAMPLE_PROMPTS, TranscriptStream } from "./components/TranscriptStream";
+import { toSafeUserErrorMessage } from "./services/apiClient";
 import { LiveWsClient } from "./services/wsClient";
 import { consoleReducer, initialConsoleState } from "./state/consoleStore";
 import type { ActiveQuoteState, ApprovalGateState, MarbleSlab, MoortiOrder } from "./types/contracts";
@@ -42,7 +46,12 @@ describe("Phase 6 & 7 Operational Console & Audio Pipeline", () => {
       createBufferSource: vi.fn(() => fakeSource),
     };
 
-    vi.stubGlobal("AudioContext", vi.fn(() => fakeContext));
+    vi.stubGlobal(
+      "AudioContext",
+      vi.fn(function () {
+        return fakeContext;
+      })
+    );
     const stateSpy = vi.fn();
     const player = new PcmPlayer({ onPlaybackStateChange: stateSpy });
 
@@ -68,7 +77,7 @@ describe("Phase 6 & 7 Operational Console & Audio Pipeline", () => {
       close: ReturnType<typeof vi.fn>;
     }> = [];
 
-    const FakeWebSocket = vi.fn(() => {
+    const FakeWebSocket = vi.fn(function () {
       const sock = {
         onopen: null,
         onclose: null,
@@ -386,5 +395,172 @@ describe("Phase 6 & 7 Operational Console & Audio Pipeline", () => {
     );
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrubs internal stack/DB traces in apiClient and isolates render crashes in ErrorBoundary", () => {
+    expect(
+      toSafeUserErrorMessage(
+        'Traceback (most recent call last): File "/app/backend/main.py" sqlite3.OperationalError',
+        "Service temporarily unavailable."
+      )
+    ).toBe("Service temporarily unavailable.");
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    function Bomb(): never {
+      throw new Error("Internal database sqlite error at /Users/dev/secret.db");
+    }
+
+    render(
+      <ErrorBoundary>
+        <Bomb />
+      </ErrorBoundary>
+    );
+
+    expect(screen.getByText("Console encountered an unexpected error")).toBeInTheDocument();
+    expect(screen.queryByText(/sqlite/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\/Users\//)).not.toBeInTheDocument();
+    errSpy.mockRestore();
+  });
+
+  it("renders custom 404 page on unknown path, clickable logo navigates home, and mobile menu toggles cleanly", () => {
+    window.history.pushState({}, "", "/unknown-route");
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+
+    render(<App />);
+    expect(screen.getByText("Error 404")).toBeInTheDocument();
+    expect(screen.getByText("Console page not found")).toBeInTheDocument();
+    expect(document.title).toBe("Page Not Found (404) — ShilpVani");
+
+    fireEvent.click(screen.getByRole("link", { name: "Back to ShilpVani Console" }));
+    expect(window.location.pathname).toBe("/");
+    expect(document.title).toContain("ShilpVani");
+    cleanup();
+
+    const onLogoClick = vi.fn();
+    render(
+      <HeaderBar
+        health={{
+          status: "ok",
+          db: "connected",
+          whatsapp_mode: "SANDBOX",
+          max_auto_discount_pct: 5,
+          app_env: "development",
+        }}
+        session={{
+          session_id: "SES-1",
+          role: "SALESPERSON",
+          mode: "SHOWROOM",
+          expires_at: "2026-12-06T00:00:00Z",
+          owner_verified: false,
+        }}
+        isInitializing={false}
+        error={null}
+        voiceStatus="IDLE"
+        audioActivity="IDLE"
+        micRms={0}
+        aiRms={0}
+        onLogoClick={onLogoClick}
+        onStartVoice={vi.fn()}
+        onStopVoice={vi.fn()}
+        onModeChange={vi.fn()}
+        onRoleChange={vi.fn()}
+        onLogout={vi.fn()}
+        onStartSession={vi.fn()}
+      />
+    );
+
+    const menuToggle = screen.getByRole("button", { name: "Open console menu" });
+    fireEvent.click(menuToggle);
+    expect(screen.getByRole("region", { name: "Mobile Console Controls" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("region", { name: "Mobile Console Controls" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("makes customer phone numbers clickable and displays success and drawer error messages", async () => {
+    const onCustomerUpdated = vi.fn();
+    const onReceiptUpdated = vi.fn();
+    const quote: ActiveQuoteState = {
+      draft_id: "DRF-2",
+      order_id: "ORD-2026-701",
+      slab_id: "SLB-MAK-002",
+      deity_name: "Ganesha",
+      size_inches: 24,
+      marble_type: "Makrana Albeta",
+      base_amount: 80000,
+      discount_pct: 5,
+      quoted_amount: 76000,
+      approval_status: "AUTO_APPROVED",
+      customer_name: "Meera Desai",
+      customer_phone: "+919829011111",
+      receipt_status: "NOT_SENT",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          order_id: "ORD-2026-701",
+          customer_name: "Meera R. Desai",
+          customer_phone: "+919829011112",
+          updated_at: "2026-12-05T12:00:00Z",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    render(
+      <ActiveQuoteCard
+        quote={quote}
+        maxAutoDiscountPct={5}
+        role="SALESPERSON"
+        pulseTick={0}
+        onCustomerUpdated={onCustomerUpdated}
+        onReceiptUpdated={onReceiptUpdated}
+      />
+    );
+
+    const telLink = screen.getByRole("link", { name: "Call Meera Desai at +919829011111" });
+    expect(telLink).toHaveAttribute("href", "tel:+919829011111");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Customer Name"), {
+      target: { value: "Meera R. Desai" },
+    });
+    fireEvent.change(screen.getByLabelText("WhatsApp (+91...)"), {
+      target: { value: "+919829011112" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Contact" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Customer contact saved.");
+    });
+
+    render(
+      <StageAuditDrawer
+        order={{
+          order_id: "ORD-2026-701",
+          slab_id: "SLB-MAK-002",
+          customer_name: "Meera Desai",
+          customer_phone: "+919829011111",
+          deity_name: "Ganesha",
+          size_inches: 24,
+          marble_type: "Makrana Albeta",
+          quoted_amount: 76000,
+          discount_pct: 5,
+          approval_status: "AUTO_APPROVED",
+          current_stage: "FINE_DETAILING",
+          assigned_karigar: "Ramu Karigar",
+          receipt_status: "NOT_SENT",
+          updated_at: "2026-12-05T12:00:00Z",
+        }}
+        logs={[]}
+        loading={false}
+        error="Unable to load carving stage history."
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Unable to load carving stage history.");
   });
 });

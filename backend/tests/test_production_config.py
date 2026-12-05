@@ -60,8 +60,13 @@ def test_production_hsts_disabled_docs_and_secure_cookie(tmp_path: Path) -> None
         assert "HttpOnly" in set_cookie
         assert "Secure" in set_cookie
 
-        # AudioWorklet script must be served as JavaScript (not SPA index.html) when dist exists.
+        # AudioWorklet script and SVG favicon must serve cleanly with proper MIME types.
         r_worklet = client.get("/audio-worklet-processor.js")
         if r_worklet.status_code == 200:
             assert "ShilpVaniPcmCaptureProcessor" in r_worklet.text
             assert "javascript" in r_worklet.headers.get("content-type", "")
+
+        r_favicon = client.get("/favicon.svg")
+        if r_favicon.status_code == 200:
+            assert "<svg" in r_favicon.text
+            assert "image/svg+xml" in r_favicon.headers.get("content-type", "")

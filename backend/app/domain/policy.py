@@ -2,10 +2,7 @@
 
 import hashlib
 import hmac
-import math
 import secrets
-import time
-from collections import defaultdict, deque
 
 from backend.app.domain.models import (
     ApprovalDecision,
@@ -13,6 +10,10 @@ from backend.app.domain.models import (
     DomainError,
     QuoteDraft,
     UserRole,
+)
+from backend.app.domain.rate_limit import (
+    ExponentialBackoffRateLimiter,
+    SlidingWindowRateLimiter,
 )
 from backend.app.services.session_manager import SessionPolicyState
 
@@ -55,48 +56,8 @@ def verify_owner_pin(pin: str, stored_hash: str) -> bool:
     return hmac.compare_digest(computed_digest, expected_digest)
 
 
-class SlidingWindowRateLimiter:
-    """In-memory sliding-window rate limiter for single-container MVP enforcement."""
-
-    def __init__(self, *, max_events: int, window_seconds: int) -> None:
-        self._max_events = max_events
-        self._window_seconds = window_seconds
-        self._buckets: dict[str, deque[float]] = defaultdict(deque)
-
-    def _prune(self, bucket: deque[float], now: float) -> None:
-        cutoff = now - self._window_seconds
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
-
-    def check_allowed(self, key: str, *, error_code: str, message: str) -> None:
-        """Raise 429 DomainError with Retry-After if key exceeded max_events in window."""
-        now = time.monotonic()
-        bucket = self._buckets[key]
-        self._prune(bucket, now)
-        if len(bucket) >= self._max_events:
-            retry_after = max(1, math.ceil(self._window_seconds - (now - bucket[0])))
-            raise DomainError(
-                status_code=429,
-                error_code=error_code,
-                message=message,
-                retryable=True,
-                headers={"Retry-After": str(retry_after)},
-            )
-
-    def record(self, key: str) -> None:
-        """Record an event timestamp for the given key."""
-        now = time.monotonic()
-        bucket = self._buckets[key]
-        self._prune(bucket, now)
-        bucket.append(now)
-
-    def reset(self, key: str) -> None:
-        """Clear recorded events for key (e.g., upon successful PIN verification)."""
-        self._buckets.pop(key, None)
-
-
 class PolicyService:
-    """Enforces 5% discount thresholds, owner PIN authorization, and commit eligibility."""
+    """Enforces discount thresholds, owner PIN authorization, and commit eligibility."""
 
     def __init__(
         self,
@@ -104,12 +65,24 @@ class PolicyService:
         max_auto_discount_pct: float,
         owner_pin_hash: str,
         approval_timeout_seconds: int = 30,
+        pin_limiter: ExponentialBackoffRateLimiter | SlidingWindowRateLimiter | None = None,
+        receipt_retry_limiter: SlidingWindowRateLimiter | None = None,
     ) -> None:
         self._max_auto_discount_pct = max_auto_discount_pct
         self._owner_pin_hash = owner_pin_hash
         self._approval_timeout_seconds = approval_timeout_seconds
-        self.pin_limiter = SlidingWindowRateLimiter(max_events=5, window_seconds=300)
-        self.receipt_retry_limiter = SlidingWindowRateLimiter(max_events=3, window_seconds=60)
+        self.pin_limiter = pin_limiter or ExponentialBackoffRateLimiter(
+            max_events=5,
+            window_seconds=300,
+            backoff_base_seconds=30,
+            backoff_multiplier=2.0,
+            backoff_max_seconds=900,
+            post_backoff_allowance="single",
+        )
+        self.receipt_retry_limiter = receipt_retry_limiter or SlidingWindowRateLimiter(
+            max_events=3,
+            window_seconds=60,
+        )
 
     @property
     def max_auto_discount_pct(self) -> float:
@@ -123,8 +96,15 @@ class PolicyService:
         """Return True if requested discount exceeds standard auto-approval threshold."""
         return discount_pct > self._max_auto_discount_pct
 
-    def authorize_pin_approval(self, *, role: UserRole, pin: str | None, rate_key: str) -> None:
-        """Validate SHOP_OWNER role, rate limits, and constant-time PIN hash."""
+    def authorize_pin_approval(
+        self,
+        *,
+        role: UserRole,
+        pin: str | None,
+        rate_key: str,
+        account_key: str | None = None,
+    ) -> None:
+        """Validate SHOP_OWNER role, dual IP/account backoff limits, and constant-time PIN hash."""
         if role != UserRole.SHOP_OWNER:
             raise DomainError(
                 status_code=403,
@@ -138,21 +118,34 @@ class PolicyService:
                 message="Manual Owner PIN approval is not configured on this server.",
             )
 
-        self.pin_limiter.check_allowed(
-            rate_key,
-            error_code="PIN_LOCKED",
-            message="Too many incorrect Owner PIN attempts. Please try again later.",
-        )
+        keys = [rate_key]
+        if account_key and account_key != rate_key:
+            keys.append(account_key)
+
+        lock_errors: list[DomainError] = []
+        for key in keys:
+            try:
+                self.pin_limiter.check_allowed(
+                    key,
+                    error_code="PIN_LOCKED",
+                    message="Too many incorrect Owner PIN attempts. Please wait and try again.",
+                )
+            except DomainError as exc:
+                lock_errors.append(exc)
+        if lock_errors:
+            raise max(lock_errors, key=lambda err: int(err.headers.get("Retry-After", "0")))
 
         if not pin or not verify_owner_pin(pin, self._owner_pin_hash):
-            self.pin_limiter.record(rate_key)
+            for key in keys:
+                self.pin_limiter.record(key)
             raise DomainError(
                 status_code=403,
                 error_code="INVALID_OWNER_PIN",
                 message="Incorrect Owner PIN — discount remains pending.",
             )
 
-        self.pin_limiter.reset(rate_key)
+        for key in keys:
+            self.pin_limiter.reset(key)
 
     def assert_order_can_finalize(
         self,
@@ -200,6 +193,7 @@ class PolicyService:
         pin: str | None,
         quote_hash: str | None,
         rate_key: str,
+        account_key: str | None = None,
     ) -> QuoteDraft:
         """Shared authoritative draft approval/rejection path for REST and WebSocket fallbacks."""
         if session.role != UserRole.SHOP_OWNER:
@@ -218,7 +212,12 @@ class PolicyService:
                 message="Draft does not belong to this active session.",
             )
         if decision == ApprovalDecision.APPROVE:
-            self.authorize_pin_approval(role=session.role, pin=pin, rate_key=rate_key)
+            self.authorize_pin_approval(
+                role=session.role,
+                pin=pin,
+                rate_key=rate_key,
+                account_key=account_key,
+            )
         return session.resolve_approval(
             approved=(decision == ApprovalDecision.APPROVE),
             quote_hash=quote_hash,

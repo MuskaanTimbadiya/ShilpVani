@@ -5,9 +5,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
-from backend.app.api.deps import get_app_settings, get_repo
+from backend.app.api.deps import enforce_public_rate_limit, get_app_settings, get_repo
 from backend.app.config import Settings
 from backend.app.domain.models import HealthResponse, WhatsAppMode
+from backend.app.domain.rate_limit import RateLimitStatus
 from backend.app.repositories.base import DatabaseRepository
 
 router = APIRouter(prefix="/api/v1", tags=["health"])
@@ -15,6 +16,7 @@ router = APIRouter(prefix="/api/v1", tags=["health"])
 
 @router.get("/health", response_model=HealthResponse)
 async def get_health(
+    _rate_limit: Annotated[RateLimitStatus, Depends(enforce_public_rate_limit)],
     settings: Annotated[Settings, Depends(get_app_settings)],
     repo: Annotated[DatabaseRepository, Depends(get_repo)],
 ) -> HealthResponse | JSONResponse:

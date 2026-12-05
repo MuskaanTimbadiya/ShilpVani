@@ -1,17 +1,24 @@
 import { useEffect } from "react";
 import type { ArtisanStageLog, MoortiOrder } from "../types/contracts";
-import { STAGE_LABELS, formatInr, formatRelativeTime } from "../utils/formatters";
+import { STAGE_LABELS, formatInr, formatRelativeTime, isValidE164Phone } from "../utils/formatters";
 import { StatusBadge } from "./StatusBadge";
 
 interface StageAuditDrawerProps {
   order: MoortiOrder | null;
   logs: ArtisanStageLog[];
   loading: boolean;
+  error?: string | null;
   onClose: () => void;
 }
 
 /** Right-edge slide-over Stage Audit Trail Drawer matching Design.md Section 5.1 & 10.3. */
-export function StageAuditDrawer({ order, logs, loading, onClose }: StageAuditDrawerProps) {
+export function StageAuditDrawer({
+  order,
+  logs,
+  loading,
+  error = null,
+  onClose,
+}: StageAuditDrawerProps) {
   useEffect(() => {
     if (!order) {
       return;
@@ -53,6 +60,21 @@ export function StageAuditDrawer({ order, logs, loading, onClose }: StageAuditDr
             <p className="text-xs text-ink-secondary">
               {order.marble_type} • <span className="tabular-nums-mono">{formatInr(order.quoted_amount)}</span>
             </p>
+            <p className="mt-1 text-xs text-ink-secondary">
+              {order.customer_name}
+              {order.customer_phone && isValidE164Phone(order.customer_phone) ? (
+                <>
+                  {" · "}
+                  <a
+                    href={`tel:${order.customer_phone}`}
+                    aria-label={`Call ${order.customer_name} at ${order.customer_phone}`}
+                    className="tabular-nums-mono text-voice-live underline decoration-border-strong underline-offset-2 hover:opacity-85"
+                  >
+                    {order.customer_phone}
+                  </a>
+                </>
+              ) : null}
+            </p>
           </div>
           <button
             type="button"
@@ -72,7 +94,14 @@ export function StageAuditDrawer({ order, logs, loading, onClose }: StageAuditDr
             <StatusBadge label={STAGE_LABELS[order.current_stage]} tone="live" />
           </div>
 
-          {loading ? (
+          {error ? (
+            <div
+              role="alert"
+              className="rounded-card border border-status-danger/40 bg-[var(--status-danger-tint)] p-3 text-xs text-status-danger"
+            >
+              {error}
+            </div>
+          ) : loading ? (
             <div className="space-y-3">
               {[1, 2].map((n) => (
                 <div key={n} className="h-20 rounded-card bg-surface-elevated" />

@@ -49,6 +49,49 @@ class Settings(BaseSettings):
     twilio_webhook_auth_enabled: bool = False
     twilio_status_callback_base_url: str = ""
 
+    # Tiered Rate Limiting Configuration (all thresholds configurable via env)
+    rate_limit_trust_proxy_headers: bool = False
+    rate_limit_max_tracked_keys: int = Field(default=10_000, ge=100, le=1_000_000)
+
+    # Tier 1: Authentication routes (stricter, per-IP + per-account, exponential backoff)
+    auth_rate_limit_ip_max_requests: int = Field(default=15, ge=1, le=10_000)
+    auth_rate_limit_account_max_requests: int = Field(default=10, ge=1, le=10_000)
+    auth_rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+    auth_backoff_base_seconds: int = Field(default=15, ge=1, le=3_600)
+    auth_backoff_multiplier: float = Field(default=2.0, ge=1.0, le=10.0)
+    auth_backoff_max_seconds: int = Field(default=900, ge=1, le=86_400)
+
+    # Tier 1b: Owner PIN credential protection (per-IP + per-account exponential backoff)
+    pin_rate_limit_max_attempts: int = Field(default=5, ge=1, le=100)
+    pin_rate_limit_window_seconds: int = Field(default=300, ge=1, le=86_400)
+    pin_backoff_base_seconds: int = Field(default=30, ge=1, le=3_600)
+    pin_backoff_multiplier: float = Field(default=2.0, ge=1.0, le=10.0)
+    pin_backoff_max_seconds: int = Field(default=900, ge=1, le=86_400)
+
+    # Tier 2: Public unauthenticated endpoints (moderate per-IP limits)
+    public_rate_limit_max_requests: int = Field(default=60, ge=1, le=100_000)
+    public_rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+
+    # Tier 3: Authenticated user actions (looser per-session limits)
+    user_read_rate_limit_max_requests: int = Field(default=180, ge=1, le=100_000)
+    user_read_rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+    user_action_rate_limit_max_requests: int = Field(default=120, ge=1, le=100_000)
+    user_action_rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+    receipt_retry_rate_limit_max_requests: int = Field(default=3, ge=1, le=1_000)
+    receipt_retry_rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+    ws_session_start_rate_limit_max_requests: int = Field(default=20, ge=1, le=10_000)
+    ws_session_start_rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+    ws_text_prompt_rate_limit_max_requests: int = Field(default=120, ge=1, le=10_000)
+    ws_text_prompt_rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+
+    @model_validator(mode="after")
+    def _validate_rate_limit_bounds(self) -> "Settings":
+        if self.auth_backoff_max_seconds < self.auth_backoff_base_seconds:
+            raise ValueError("AUTH_BACKOFF_MAX_SECONDS must be >= AUTH_BACKOFF_BASE_SECONDS.")
+        if self.pin_backoff_max_seconds < self.pin_backoff_base_seconds:
+            raise ValueError("PIN_BACKOFF_MAX_SECONDS must be >= PIN_BACKOFF_BASE_SECONDS.")
+        return self
+
     @model_validator(mode="after")
     def _ensure_ephemeral_dev_session_secret(self) -> "Settings":
         cleaned = self.session_secret.strip()
