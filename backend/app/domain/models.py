@@ -11,6 +11,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -654,4 +655,96 @@ class UpdateKarigarStageArgs(StrictRequestModel):
         if value is None:
             return None
         return validate_plain_text(value, "voice_transcript", max_len=300)
+
+
+EMAIL_CONTACT_RE = re.compile(
+    r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$"
+)
+
+
+class DataDeletionStatus(StrEnum):
+    """Lifecycle status for a customer DPDP Act 2023 erasure request."""
+
+    RECEIVED = "RECEIVED"
+
+
+class DataDeletionRequest(StrictRequestModel):
+    """Strict validated payload for POST /api/v1/privacy/deletion-request."""
+
+    requester_name: StrictStr
+    contact: StrictStr
+    order_id: StrictStr | None = None
+    reason: StrictStr | None = None
+    consent_confirmed: StrictBool
+
+    @field_validator("requester_name")
+    @classmethod
+    def _validate_requester_name(cls, value: str) -> str:
+        return validate_plain_text(
+            value,
+            "requester_name",
+            max_len=100,
+            pattern=STRUCTURED_TEXT_RE,
+        )
+
+    @field_validator("contact")
+    @classmethod
+    def _validate_contact(cls, value: str) -> str:
+        if CONTROL_CHAR_RE.search(value):
+            raise ValueError("contact must not contain control characters.")
+        trimmed = value.strip()
+        if not (E164_PHONE_RE.match(trimmed) or EMAIL_CONTACT_RE.match(trimmed)):
+            raise ValueError(
+                "contact must be a valid E.164 phone (e.g., +919829011223) or email address."
+            )
+        return trimmed
+
+    @field_validator("order_id")
+    @classmethod
+    def _validate_optional_order_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if CONTROL_CHAR_RE.search(value):
+            raise ValueError("order_id must not contain control characters.")
+        trimmed = value.strip()
+        if not trimmed:
+            return None
+        if not ORDER_ID_RE.match(trimmed):
+            raise ValueError("order_id must match ^ORD-[A-Za-z0-9-]{2,40}$.")
+        return trimmed
+
+    @field_validator("reason")
+    @classmethod
+    def _validate_optional_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if CONTROL_CHAR_RE.search(value):
+            raise ValueError("reason must not contain control characters.")
+        trimmed = value.strip()
+        if not trimmed:
+            return None
+        if "<" in trimmed or ">" in trimmed:
+            raise ValueError("reason contains disallowed HTML characters.")
+        if len(trimmed) > 300:
+            raise ValueError("reason must not exceed 300 characters.")
+        return trimmed
+
+    @field_validator("consent_confirmed")
+    @classmethod
+    def _validate_consent_confirmed(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError(
+                "Explicit consent confirmation is required to submit a data deletion request."
+            )
+        return True
+
+
+class DataDeletionResponse(BaseModel):
+    """Response envelope returned after storing a DPDP data deletion request."""
+
+    request_id: str
+    status: DataDeletionStatus
+    sla_days: int
+    recorded_at: str
+    message: str
 

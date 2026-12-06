@@ -47,26 +47,26 @@ export function VoiceVisualizer({
   const badge = VOICE_BADGE_MAP[voiceStatus];
 
   return (
-    <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+    <div className="flex min-w-0 shrink-0 items-center gap-2">
       <button
         type="button"
         disabled={!sessionActive || isConnecting}
         onClick={isLive ? onStopVoice : onStartVoice}
-        className={`min-h-[44px] max-w-full truncate rounded-control border px-2.5 text-[11px] font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-60 sm:px-3.5 sm:text-xs ${
+        className={`min-h-[40px] shrink-0 rounded-badge border px-3.5 text-xs font-semibold whitespace-nowrap shadow-sm transition-all disabled:cursor-not-allowed disabled:opacity-55 sm:px-4 ${
           isLive
-            ? "border-status-danger/60 bg-[var(--status-danger-tint)] text-status-danger hover:border-status-danger"
-            : "border-voice-live/60 bg-[var(--voice-live-tint)] text-voice-live hover:border-voice-live"
+            ? "border-status-danger/35 bg-[var(--status-danger-tint)] text-status-danger hover:bg-[var(--surface-card-hover)]"
+            : "border-transparent bg-corbel-pill text-corbel-onPill hover:opacity-90"
         }`}
       >
         {isConnecting
-          ? "Connecting to ShilpVani Voice Engine..."
+          ? "Connecting..."
           : isLive
             ? "Stop Live Session"
             : "Start Live Session"}
       </button>
 
       <div
-        className="hidden h-8 w-[132px] items-center justify-center gap-1 rounded-control border border-border-subtle bg-surface-inset px-2 sm:flex"
+        className="hidden h-8 w-[108px] shrink-0 items-center justify-center gap-1 rounded-badge border border-border-subtle bg-[var(--surface-control)] px-2.5 shadow-[inset_0_1px_2px_rgba(20,32,42,0.05)] xl:flex"
         aria-label={`Audio state: ${audioActivity}`}
       >
         {BAR_WEIGHTS.map((weight, idx) => {
@@ -86,7 +86,7 @@ export function VoiceVisualizer({
         })}
       </div>
 
-      <div className="hidden md:block">
+      <div className="hidden shrink-0 whitespace-nowrap xl:block">
         <StatusBadge label={badge.label} tone={badge.tone} />
       </div>
     </div>

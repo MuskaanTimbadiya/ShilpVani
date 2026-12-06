@@ -1,3 +1,4 @@
+import { Moon, Sun } from "lucide-react";
 import { useEffect, useState } from "react";
 import type {
   AudioActivityState,
@@ -25,6 +26,8 @@ interface HeaderBarProps {
   audioActivity: AudioActivityState;
   micRms: number;
   aiRms: number;
+  theme?: "light" | "dark";
+  onToggleTheme?: () => void;
   onLogoClick: () => void;
   onStartVoice: () => void;
   onStopVoice: () => void;
@@ -44,6 +47,8 @@ export function HeaderBar({
   audioActivity,
   micRms,
   aiRms,
+  theme = "light",
+  onToggleTheme,
   onLogoClick,
   onStartVoice,
   onStopVoice,
@@ -78,9 +83,9 @@ export function HeaderBar({
   );
 
   return (
-    <header className="relative z-20 shrink-0 border-b border-border-subtle bg-surface-panel">
-      <div className="flex h-16 min-w-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4">
-        <div className="flex min-w-0 shrink-0 items-center gap-2">
+    <header className="sv-glass relative z-20 shrink-0 border-b border-border-subtle">
+      <div className="flex h-16 min-w-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-5">
+        <div className="flex min-w-0 shrink-0 items-center gap-2.5">
           <a
             href="/"
             onClick={(e) => {
@@ -89,24 +94,24 @@ export function HeaderBar({
               onLogoClick();
             }}
             aria-label="ShilpVani Console Home"
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-control px-1 text-[17px] font-semibold tracking-[-0.01em] text-ink-primary transition-colors hover:text-voice-live sm:text-[18px]"
+            className="inline-flex min-h-[44px] items-center gap-2.5 rounded-badge px-1 text-[17px] font-bold tracking-[-0.02em] text-ink-primary transition-colors hover:text-voice-live sm:text-[18px]"
           >
             <svg
               aria-hidden="true"
               viewBox="0 0 24 24"
-              className="h-6 w-6 shrink-0"
+              className="h-8 w-8 shrink-0 shadow-sm"
               fill="none"
             >
-              <rect width="24" height="24" rx="6" className="fill-surface-elevated stroke-border-strong" />
+              <rect width="24" height="24" rx="8" fill="var(--cb-pill)" />
               <path
                 d="M7 16V11C7 8.239 9.239 6 12 6C14.761 6 17 8.239 17 11V16"
-                className="stroke-ink-primary"
+                stroke="var(--cb-on-pill)"
                 strokeWidth="1.75"
                 strokeLinecap="round"
               />
               <path
                 d="M10 13V11M12 14.5V9.5M14 13V11"
-                className="stroke-voice-live"
+                stroke="var(--voice-live)"
                 strokeWidth="2"
                 strokeLinecap="round"
               />
@@ -133,12 +138,12 @@ export function HeaderBar({
           onStopVoice={onStopVoice}
         />
 
-        {/* Desktop controls (>= 768px) */}
-        <div className="hidden shrink-0 items-center gap-2 md:flex">
+        {/* Desktop controls (>= 1280px) */}
+        <div className="hidden shrink-0 items-center gap-2 xl:flex">
           {session ? (
             <>
               <div
-                className="inline-flex rounded-full border border-border-subtle bg-surface-inset p-0.5"
+                className="inline-flex rounded-full bg-[var(--surface-inset)] p-1"
                 role="group"
                 aria-label="Console Mode"
               >
@@ -147,10 +152,10 @@ export function HeaderBar({
                     key={mode}
                     type="button"
                     onClick={() => onModeChange(mode)}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-all ${
                       session.mode === mode
-                        ? "bg-surface-elevated text-voice-live"
-                        : "text-ink-muted hover:text-ink-secondary"
+                        ? "bg-[var(--surface-overlay)] text-ink-primary shadow-[0_4px_12px_-4px_rgba(20,32,42,0.16)]"
+                        : "text-ink-secondary hover:text-ink-primary"
                     }`}
                   >
                     {mode === "SHOWROOM" ? "Showroom" : "Workshop"}
@@ -165,7 +170,7 @@ export function HeaderBar({
                 id="role-select"
                 value={session.role}
                 onChange={(e) => onRoleChange(e.target.value as UserRole)}
-                className="h-9 rounded-control border border-border-strong bg-surface-elevated px-2.5 text-xs font-medium text-ink-primary"
+                className="h-9 max-w-[168px] rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3 text-xs font-semibold text-ink-primary shadow-sm focus:border-border-strong focus:outline-none"
               >
                 {(Object.keys(ROLE_LABELS) as UserRole[]).map((roleKey) => (
                   <option key={roleKey} value={roleKey}>
@@ -177,7 +182,7 @@ export function HeaderBar({
               <button
                 type="button"
                 onClick={onLogout}
-                className="h-9 rounded-control border border-border-subtle bg-surface-inset px-2.5 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary"
+                className="h-9 rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3 text-xs font-semibold text-ink-secondary shadow-sm transition-colors hover:bg-[var(--surface-card-hover)] hover:text-ink-primary"
               >
                 End Session
               </button>
@@ -186,43 +191,68 @@ export function HeaderBar({
             <button
               type="button"
               onClick={onStartSession}
-              className="h-9 rounded-control border border-voice-live/50 bg-[var(--voice-live-tint)] px-3 text-xs font-semibold text-voice-live"
+              className="h-9 rounded-badge bg-corbel-pill px-4 text-xs font-semibold text-corbel-onPill shadow-sm transition-opacity hover:opacity-90"
             >
               Start Session
+            </button>
+          ) : null}
+
+          {onToggleTheme ? (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border-subtle bg-[var(--surface-control)] text-ink-primary shadow-sm transition-colors hover:bg-[var(--surface-card-hover)]"
+            >
+              {theme === "dark" ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
             </button>
           ) : null}
 
           {sessionStatusBadge}
         </div>
 
-        {/* Mobile Menu Trigger (< 768px) */}
+        {/* Mobile/Tablet Menu Trigger (< 1280px) */}
         <button
           type="button"
           onClick={() => setMobileMenuOpen((open) => !open)}
           aria-expanded={mobileMenuOpen}
           aria-controls="mobile-console-menu"
           aria-label={mobileMenuOpen ? "Close console menu" : "Open console menu"}
-          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-control border border-border-strong bg-surface-elevated px-2.5 text-xs font-semibold text-ink-primary md:hidden"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3 text-xs font-semibold text-ink-primary shadow-sm xl:hidden"
         >
           {mobileMenuOpen ? "Close" : "Menu"}
         </button>
       </div>
 
-      {/* Collapsible Mobile Menu Drawer (< 768px) */}
+      {/* Collapsible Mobile/Tablet Menu Drawer (< 1280px) */}
       {mobileMenuOpen ? (
         <div
           id="mobile-console-menu"
           role="region"
           aria-label="Mobile Console Controls"
-          className="space-y-3 border-t border-border-subtle bg-surface-elevated p-4 md:hidden"
+          className="sv-glass-elevated space-y-3 border-t border-border-subtle p-4 xl:hidden"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {sessionStatusBadge}
-            {health ? (
-              <StatusBadge
-                label={`WhatsApp: ${health.whatsapp_mode}`}
-                tone={health.whatsapp_mode === "LIVE" ? "success" : "warning"}
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              {sessionStatusBadge}
+              {health ? (
+                <StatusBadge
+                  label={`WhatsApp: ${health.whatsapp_mode}`}
+                  tone={health.whatsapp_mode === "LIVE" ? "success" : "warning"}
+                />
+              ) : null}
+            </div>
+            {onToggleTheme ? (
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                className="inline-flex h-9 items-center gap-1.5 rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3 text-xs font-semibold text-ink-primary shadow-sm"
+              >
+                {theme === "dark" ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
+                <span>{theme === "dark" ? "Light" : "Dark"}</span>
+              </button>
             ) : null}
           </div>
 
@@ -241,10 +271,10 @@ export function HeaderBar({
                         onModeChange(mode);
                         setMobileMenuOpen(false);
                       }}
-                      className={`min-h-[44px] rounded-control border text-xs font-semibold ${
+                      className={`min-h-[44px] rounded-badge border text-xs font-semibold transition-all ${
                         session.mode === mode
-                          ? "border-voice-live bg-[var(--voice-live-tint)] text-voice-live"
-                          : "border-border-subtle bg-surface-panel text-ink-secondary"
+                          ? "border-transparent bg-corbel-pill text-corbel-onPill shadow-sm"
+                          : "border-border-subtle bg-[var(--surface-control)] text-ink-secondary"
                       }`}
                     >
                       {mode === "SHOWROOM" ? "Showroom" : "Workshop"}
@@ -267,7 +297,7 @@ export function HeaderBar({
                     onRoleChange(e.target.value as UserRole);
                     setMobileMenuOpen(false);
                   }}
-                  className="min-h-[44px] w-full rounded-control border border-border-strong bg-surface-panel px-3 text-sm font-medium text-ink-primary"
+                  className="min-h-[44px] w-full rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3 text-sm font-medium text-ink-primary"
                 >
                   {(Object.keys(ROLE_LABELS) as UserRole[]).map((roleKey) => (
                     <option key={roleKey} value={roleKey}>
@@ -283,7 +313,7 @@ export function HeaderBar({
                   setMobileMenuOpen(false);
                   onLogout();
                 }}
-                className="min-h-[44px] w-full rounded-control border border-status-danger/50 bg-[var(--status-danger-tint)] px-3 text-xs font-semibold text-status-danger"
+                className="min-h-[44px] w-full rounded-badge border border-status-danger/35 bg-[var(--status-danger-tint)] px-3 text-xs font-semibold text-status-danger"
               >
                 End Session
               </button>
@@ -295,7 +325,7 @@ export function HeaderBar({
                 setMobileMenuOpen(false);
                 onStartSession();
               }}
-              className="min-h-[44px] w-full rounded-control border border-voice-live/60 bg-[var(--voice-live-tint)] px-3 text-xs font-semibold text-voice-live"
+              className="min-h-[44px] w-full rounded-badge bg-corbel-pill px-3 text-xs font-semibold text-corbel-onPill shadow-sm"
             >
               Start Session
             </button>

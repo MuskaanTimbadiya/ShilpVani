@@ -44,7 +44,7 @@ export function TranscriptStream({ items, onSelectSamplePrompt }: TranscriptStre
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col rounded-card border border-border-subtle bg-surface-inset">
+    <div className="sv-glass-elevated relative flex min-h-0 flex-1 flex-col rounded-card">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -54,16 +54,16 @@ export function TranscriptStream({ items, onSelectSamplePrompt }: TranscriptStre
       >
         {items.length === 0 ? (
           <div className="flex h-full flex-col justify-center py-6">
-            <p className="text-xs font-semibold uppercase tracking-[0.04em] text-ink-muted">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
               Try Speaking or Click a Hinglish Sample Prompt
             </p>
-            <div className="mt-3 space-y-2">
+            <div className="mt-3 space-y-2.5">
               {HINGLISH_SAMPLE_PROMPTS.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
                   onClick={() => onSelectSamplePrompt(prompt)}
-                  className="min-h-[44px] w-full rounded-control border border-border-subtle bg-surface-elevated px-3 py-2 text-left text-xs font-medium text-ink-primary transition-colors hover:border-voice-live/60"
+                  className="min-h-[44px] w-full rounded-[16px] border border-border-subtle bg-[var(--surface-card)] px-3.5 py-2.5 text-left text-xs font-semibold text-ink-primary shadow-[0_6px_18px_-12px_rgba(20,32,42,0.16)] transition-all hover:-translate-y-0.5 hover:bg-[var(--surface-card-hover)] hover:shadow-[0_10px_22px_-12px_rgba(20,32,42,0.22)]"
                 >
                   &ldquo;{prompt}&rdquo;
                 </button>
@@ -86,13 +86,13 @@ export function TranscriptStream({ items, onSelectSamplePrompt }: TranscriptStre
             return (
               <div
                 key={item.id}
-                className={`rounded-control border border-border-subtle border-l-2 p-3 ${
+                className={`rounded-[16px] border p-3 shadow-[0_6px_18px_-14px_rgba(20,32,42,0.16)] ${
                   isUser
-                    ? "border-l-voice-live bg-surface-elevated"
-                    : "border-l-voice-ai bg-surface-panel"
+                    ? "border-voice-live/25 bg-[var(--surface-bubble-user)]"
+                    : "border-border-subtle bg-[var(--surface-bubble-ai)]"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.04em]">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.05em]">
                   <span className={isUser ? "text-voice-live" : "text-voice-ai"}>
                     {isUser ? "Floor Staff / Customer" : "ShilpVani"}
                   </span>
@@ -111,7 +111,7 @@ export function TranscriptStream({ items, onSelectSamplePrompt }: TranscriptStre
         <button
           type="button"
           onClick={jumpToLatest}
-          className="absolute bottom-3 right-3 rounded-control border border-voice-live/60 bg-surface-overlay px-3 py-1.5 text-xs font-semibold text-voice-live shadow-lg"
+          className="absolute bottom-3 right-3 rounded-badge bg-corbel-pill px-3.5 py-1.5 text-xs font-semibold text-corbel-onPill shadow-lg transition-opacity hover:opacity-90"
         >
           Jump to latest
         </button>

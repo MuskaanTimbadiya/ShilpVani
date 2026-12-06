@@ -119,3 +119,16 @@ class DatabaseRepository(Protocol):
         updated_at: str,
     ) -> MoortiOrder:
         """Update WhatsApp receipt delivery state independently of order commit."""
+
+    async def record_data_deletion_request(
+        self,
+        *,
+        request_id: str,
+        requester_name: str,
+        contact: str,
+        order_id: str | None,
+        reason: str | None,
+        consent_confirmed: bool,
+        recorded_at: str,
+    ) -> None:
+        """Persist a DPDP Act 2023 personal data deletion request."""

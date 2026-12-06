@@ -6,6 +6,8 @@ import type {
   CarvingStage,
   ConsoleMode,
   CustomerUpdateResponse,
+  DataDeletionRequestPayload,
+  DataDeletionResponse,
   HealthResponse,
   InventoryListResponse,
   OrderListResponse,
@@ -218,4 +220,27 @@ export function retryOrderReceipt(orderId: string): Promise<RetryReceiptResponse
       method: "POST",
     }
   );
+}
+
+export function submitDataDeletionRequest(
+  body: DataDeletionRequestPayload
+): Promise<DataDeletionResponse> {
+  const sanitizedPayload: Record<string, unknown> = {
+    requester_name: body.requester_name.trim(),
+    contact: body.contact.trim(),
+    consent_confirmed: Boolean(body.consent_confirmed),
+  };
+  const trimmedOrderId = body.order_id?.trim();
+  if (trimmedOrderId) {
+    sanitizedPayload.order_id = trimmedOrderId;
+  }
+  const trimmedReason = body.reason?.trim();
+  if (trimmedReason) {
+    sanitizedPayload.reason = trimmedReason;
+  }
+
+  return apiRequest<DataDeletionResponse>("/api/v1/privacy/deletion-request", {
+    method: "POST",
+    body: JSON.stringify(sanitizedPayload),
+  });
 }

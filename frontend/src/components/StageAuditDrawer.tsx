@@ -38,7 +38,7 @@ export function StageAuditDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-20 flex justify-end bg-[var(--backdrop-scrim)]"
+      className="fixed inset-0 z-20 flex justify-end bg-[var(--backdrop-scrim)] backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label={`Stage Audit Trail for ${order.order_id}`}
@@ -48,7 +48,7 @@ export function StageAuditDrawer({
         }
       }}
     >
-      <aside className="flex h-full w-full max-w-[400px] flex-col border-l border-border-strong bg-surface-overlay shadow-2xl">
+      <aside className="sv-glass-elevated flex h-full w-full max-w-[400px] flex-col rounded-l-[28px] border-l border-border-subtle shadow-[-16px_0_48px_-12px_rgba(20,32,42,0.2)]">
         <div className="flex items-start justify-between border-b border-border-subtle p-5">
           <div>
             <span className="tabular-nums-mono text-xs font-semibold text-ink-muted">
@@ -80,7 +80,7 @@ export function StageAuditDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close audit drawer"
-            className="min-h-[44px] min-w-[44px] rounded-control border border-border-strong bg-surface-elevated px-3 text-xs font-medium text-ink-secondary hover:text-ink-primary"
+            className="min-h-[40px] min-w-[44px] rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3.5 text-xs font-semibold text-ink-secondary shadow-sm transition-colors hover:bg-[var(--surface-card-hover)] hover:text-ink-primary"
           >
             Close
           </button>
@@ -88,7 +88,7 @@ export function StageAuditDrawer({
 
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
           <div className="mb-4 flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.04em] text-ink-muted">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.05em] text-ink-muted">
               Artisan Stage Audit Trail
             </h3>
             <StatusBadge label={STAGE_LABELS[order.current_stage]} tone="live" />
@@ -97,14 +97,14 @@ export function StageAuditDrawer({
           {error ? (
             <div
               role="alert"
-              className="rounded-card border border-status-danger/40 bg-[var(--status-danger-tint)] p-3 text-xs text-status-danger"
+              className="rounded-[16px] border border-status-danger/35 bg-[var(--status-danger-tint)] p-3 text-xs text-status-danger"
             >
               {error}
             </div>
           ) : loading ? (
             <div className="space-y-3">
               {[1, 2].map((n) => (
-                <div key={n} className="h-20 rounded-card bg-surface-elevated" />
+                <div key={n} className="h-20 rounded-[18px] bg-[var(--surface-card)]" />
               ))}
             </div>
           ) : logs.length === 0 ? (
@@ -114,7 +114,7 @@ export function StageAuditDrawer({
               {logs.map((log) => (
                 <li
                   key={log.log_id}
-                  className="rounded-card border border-border-subtle bg-surface-elevated p-3.5"
+                  className="rounded-[18px] border border-border-subtle bg-[var(--surface-card)] p-3.5 shadow-[0_6px_18px_-14px_rgba(20,32,42,0.14)]"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-ink-primary">{log.karigar_name}</span>
@@ -122,11 +122,11 @@ export function StageAuditDrawer({
                       {formatRelativeTime(log.timestamp)}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs font-medium text-voice-live">
+                  <p className="mt-1 text-xs font-semibold text-voice-live">
                     {log.from_stage ? STAGE_LABELS[log.from_stage] : "Created"} →{" "}
                     {STAGE_LABELS[log.to_stage]}
                   </p>
-                  <p className="mt-2 rounded-badge bg-surface-inset p-2 text-xs text-ink-secondary">
+                  <p className="mt-2 rounded-[12px] bg-[var(--surface-inset)] p-2.5 text-xs text-ink-secondary">
                     {log.voice_transcript}
                   </p>
                 </li>

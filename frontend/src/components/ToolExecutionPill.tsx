@@ -8,10 +8,10 @@ interface ToolExecutionPillProps {
 }
 
 const STATUS_STYLES: Record<ToolRunStatus, string> = {
-  RUNNING: "border-voice-ai/40 bg-[var(--voice-ai-tint)] text-voice-ai",
-  COMPLETED: "border-border-strong bg-surface-elevated text-ink-secondary",
-  BLOCKED: "border-status-warning/50 bg-[var(--status-warning-tint)] text-status-warning",
-  FAILED: "border-status-danger/50 bg-[var(--status-danger-tint)] text-status-danger",
+  RUNNING: "border-voice-ai/35 bg-[var(--voice-ai-tint)] text-voice-ai",
+  COMPLETED: "border-border-subtle bg-[var(--surface-card)] text-ink-secondary shadow-sm",
+  BLOCKED: "border-status-warning/40 bg-[var(--status-warning-tint)] text-status-warning",
+  FAILED: "border-status-danger/40 bg-[var(--status-danger-tint)] text-status-danger",
 };
 
 /** Compact inline tool execution pill rendered inside TranscriptStream. */

@@ -1,44 +1,201 @@
-/* ShilpVani Obsidian Workshop Console Tokens — Source: docs/Design.md */
+/* ShilpVani Unified Corbel Frosted-Glass Tokens */
 
 :root {
-  /* Surfaces */
-  --surface-canvas: #0b0d11;
-  --surface-panel: #12151c;
-  --surface-elevated: #191d26;
-  --surface-inset: #0e1117;
-  --surface-overlay: #1e232e;
-  --backdrop-scrim: rgba(7, 9, 12, 0.78);
+  color-scheme: light;
 
-  /* Borders */
-  --border-subtle: #232834;
-  --border-strong: #343b4d;
-  --border-focus: #38bdf8;
+  /* Corbel Light Pastel Glass Surfaces */
+  --surface-canvas: #e6ecef;
+  --surface-panel: rgba(255, 255, 255, 0.56);
+  --surface-elevated: rgba(255, 255, 255, 0.82);
+  --surface-card: rgba(255, 255, 255, 0.85);
+  --surface-card-hover: #ffffff;
+  --surface-control: rgba(255, 255, 255, 0.8);
+  --surface-inset: rgba(20, 32, 42, 0.055);
+  --surface-overlay: #fbfcfd;
+  --surface-bubble-user: rgba(229, 241, 250, 0.84);
+  --surface-bubble-ai: rgba(255, 255, 255, 0.86);
+  --surface-quote-accent: rgba(197, 224, 244, 0.35);
+  --surface-row-odd: rgba(255, 255, 255, 0.6);
+  --surface-row-even: rgba(255, 255, 255, 0.3);
+  --backdrop-scrim: rgba(14, 24, 32, 0.28);
+
+  /* Hairline & Rim Borders */
+  --border-subtle: rgba(20, 32, 42, 0.09);
+  --border-strong: rgba(20, 32, 42, 0.16);
+  --border-focus: #14202a;
+  --glass-rim: rgba(255, 255, 255, 0.85);
+  --glass-shadow: 0 1px 0 rgba(255, 255, 255, 0.72) inset, 0 24px 48px -30px rgba(28, 60, 82, 0.28);
 
   /* Text */
-  --text-primary: #f4f1ea;
-  --text-secondary: #a8b0c0;
-  --text-muted: #6e778a;
-  --text-inverse: #0b0d11;
+  --text-primary: #14202a;
+  --text-secondary: #4c5a65;
+  --text-muted: #44515c;
+  --text-inverse: #f3f7f8;
 
   /* Operational & Semantic Accents */
-  --voice-live: #22d3ee;
-  --voice-live-tint: rgba(34, 211, 238, 0.12);
-  --voice-ai: #818cf8;
-  --voice-ai-tint: rgba(129, 140, 248, 0.12);
-  --status-success: #34d399;
-  --status-success-tint: rgba(52, 211, 153, 0.12);
-  --status-warning: #f59e0b;
-  --status-warning-tint: rgba(245, 158, 11, 0.14);
-  --status-danger: #f87171;
-  --status-danger-tint: rgba(248, 113, 113, 0.14);
-  --status-neutral: #94a3b8;
-  --status-neutral-tint: rgba(148, 163, 184, 0.12);
+  --voice-live: #2a6f9a;
+  --voice-live-tint: #d6e8f5;
+  --voice-ai: #1f4d6a;
+  --voice-ai-tint: rgba(169, 210, 241, 0.42);
+  --status-success: #22735c;
+  --status-success-tint: #d5eee4;
+  --status-warning: #85580a;
+  --status-warning-tint: #f5ead2;
+  --status-danger: #b1412a;
+  --status-danger-tint: #f8e1da;
+  --status-neutral: #4c5a65;
+  --status-neutral-tint: rgba(20, 32, 42, 0.07);
+
+  /* Corbel Pastel Tiles & Pill Ink */
+  --cb-sky: #a9d2f1;
+  --cb-mint: #a7e1ca;
+  --cb-lemon: #f1e08f;
+  --cb-coral: #f6b4a3;
+  --cb-ocean: #1f4d6a;
+  --cb-pill: #14202a;
+  --cb-on-pill: #f3f7f8;
+  --mesh-a: #bcd9f2;
+  --mesh-b: #bfe6d6;
+  --mesh-c: #f6cfc7;
 
   /* Motion */
   --duration-instant: 100ms;
   --duration-fast: 150ms;
   --duration-normal: 220ms;
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-palette="mono"] {
+  --surface-canvas: #efefed;
+  --surface-panel: rgba(255, 255, 255, 0.64);
+  --surface-elevated: rgba(255, 255, 255, 0.84);
+  --surface-card: rgba(255, 255, 255, 0.88);
+  --surface-card-hover: #fcfcfb;
+  --surface-control: rgba(255, 255, 255, 0.84);
+  --surface-inset: rgba(17, 17, 17, 0.06);
+  --surface-overlay: #fcfcfb;
+  --surface-bubble-user: rgba(228, 228, 225, 0.72);
+  --surface-bubble-ai: rgba(255, 255, 255, 0.9);
+  --surface-quote-accent: rgba(17, 17, 17, 0.04);
+  --text-primary: #121212;
+  --text-secondary: #4f4f4c;
+  --text-muted: #474744;
+  --voice-live: #121212;
+  --voice-live-tint: #e4e4e1;
+  --cb-pill: #121212;
+  --cb-on-pill: #f6f6f4;
+  --mesh-a: #e1e1de;
+  --mesh-b: #f9f9f7;
+  --mesh-c: #e6e6e3;
+}
+
+:root[data-palette="ocean"] {
+  --surface-canvas: #e4ebf0;
+  --mesh-a: #b4d3ef;
+  --mesh-b: #b6e2e6;
+  --mesh-c: #cfe0f3;
+}
+
+:root[data-palette="sage"] {
+  --surface-canvas: #e9ebe4;
+  --voice-live: #2f6b4f;
+  --voice-live-tint: #dcede3;
+  --voice-ai: #234a3a;
+  --surface-bubble-user: rgba(220, 237, 227, 0.78);
+  --surface-quote-accent: rgba(191, 224, 196, 0.35);
+  --mesh-a: #cfe3c8;
+  --mesh-b: #e6e2c6;
+  --mesh-c: #c9e2d6;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --surface-canvas: #0c1216;
+  --surface-panel: rgba(255, 255, 255, 0.05);
+  --surface-elevated: rgba(255, 255, 255, 0.085);
+  --surface-card: rgba(255, 255, 255, 0.075);
+  --surface-card-hover: rgba(255, 255, 255, 0.125);
+  --surface-control: rgba(255, 255, 255, 0.09);
+  --surface-inset: rgba(255, 255, 255, 0.065);
+  --surface-overlay: #1a242b;
+  --surface-bubble-user: rgba(42, 111, 154, 0.25);
+  --surface-bubble-ai: rgba(255, 255, 255, 0.075);
+  --surface-quote-accent: rgba(42, 111, 154, 0.2);
+  --surface-row-odd: rgba(255, 255, 255, 0.045);
+  --surface-row-even: rgba(255, 255, 255, 0.02);
+  --backdrop-scrim: rgba(0, 0, 0, 0.62);
+
+  --border-subtle: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-focus: #79b6e3;
+  --glass-rim: rgba(255, 255, 255, 0.08);
+  --glass-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 24px 48px -30px rgba(0, 0, 0, 0.72);
+
+  --text-primary: #e8eef1;
+  --text-secondary: #a7b3bb;
+  --text-muted: #a3b0b8;
+  --text-inverse: #0f171c;
+
+  --voice-live: #79b6e3;
+  --voice-live-tint: rgba(121, 182, 227, 0.16);
+  --voice-ai: #a9d2f1;
+  --voice-ai-tint: rgba(169, 210, 241, 0.16);
+  --status-success: #6fd3b0;
+  --status-success-tint: rgba(111, 211, 176, 0.14);
+  --status-warning: #e8bd62;
+  --status-warning-tint: rgba(232, 189, 98, 0.14);
+  --status-danger: #f2937c;
+  --status-danger-tint: rgba(242, 147, 124, 0.14);
+  --status-neutral: #a7b3bb;
+  --status-neutral-tint: rgba(255, 255, 255, 0.08);
+
+  --cb-sky: rgba(169, 210, 241, 0.22);
+  --cb-mint: rgba(167, 225, 202, 0.22);
+  --cb-lemon: rgba(241, 224, 143, 0.22);
+  --cb-coral: rgba(246, 180, 163, 0.22);
+  --cb-ocean: #24597a;
+  --cb-pill: #e8eef1;
+  --cb-on-pill: #0f171c;
+  --mesh-a: rgba(70, 140, 200, 0.32);
+  --mesh-b: rgba(46, 160, 128, 0.24);
+  --mesh-c: rgba(230, 120, 95, 0.15);
+}
+
+:root.dark[data-palette="mono"] {
+  --surface-canvas: #0b0b0b;
+  --surface-overlay: #1a1a1a;
+  --surface-bubble-user: rgba(255, 255, 255, 0.11);
+  --surface-quote-accent: rgba(255, 255, 255, 0.06);
+  --text-primary: #ededeb;
+  --text-secondary: #a9a9a5;
+  --text-muted: #a5a5a0;
+  --voice-live: #ededeb;
+  --voice-live-tint: rgba(255, 255, 255, 0.1);
+  --cb-pill: #ededeb;
+  --cb-on-pill: #111111;
+  --mesh-a: rgba(255, 255, 255, 0.05);
+  --mesh-b: rgba(255, 255, 255, 0.025);
+  --mesh-c: rgba(255, 255, 255, 0.035);
+}
+
+:root.dark[data-palette="ocean"] {
+  --surface-canvas: #0a1118;
+  --mesh-a: rgba(60, 130, 200, 0.34);
+  --mesh-b: rgba(40, 160, 170, 0.24);
+  --mesh-c: rgba(90, 140, 210, 0.16);
+}
+
+:root.dark[data-palette="sage"] {
+  --surface-canvas: #0c120f;
+  --voice-live: #8fd1ad;
+  --voice-live-tint: rgba(143, 209, 173, 0.16);
+  --voice-ai: #b9e3c8;
+  --surface-bubble-user: rgba(143, 209, 173, 0.18);
+  --surface-quote-accent: rgba(143, 209, 173, 0.14);
+  --mesh-a: rgba(80, 160, 110, 0.28);
+  --mesh-b: rgba(200, 180, 90, 0.14);
+  --mesh-c: rgba(60, 150, 130, 0.2);
 }
 
 .tabular-nums-mono {

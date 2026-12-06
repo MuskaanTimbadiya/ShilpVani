@@ -532,6 +532,12 @@ describe("Phase 6 & 7 Operational Console & Audio Pipeline", () => {
       target: { value: "+919829011112" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save Contact" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Please confirm customer consent for WhatsApp updates before saving."
+    );
+
+    fireEvent.click(screen.getByLabelText(/Customer explicitly consents/i));
+    fireEvent.click(screen.getByRole("button", { name: "Save Contact" }));
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Customer contact saved.");

@@ -102,6 +102,18 @@ SCHEMA_V1_STATEMENTS = (
     CREATE INDEX IF NOT EXISTS idx_stage_logs_order_ts
         ON artisan_stage_logs (order_id, timestamp DESC);
     """,
+    """
+    CREATE TABLE IF NOT EXISTS data_deletion_requests (
+        request_id TEXT PRIMARY KEY,
+        requester_name TEXT NOT NULL CHECK (length(trim(requester_name)) > 0),
+        contact TEXT NOT NULL CHECK (length(trim(contact)) > 0),
+        order_id TEXT NULL,
+        reason TEXT NULL,
+        consent_confirmed INTEGER NOT NULL CHECK (consent_confirmed IN (0, 1)),
+        status TEXT NOT NULL DEFAULT 'RECEIVED' CHECK (status IN ('RECEIVED')),
+        recorded_at TEXT NOT NULL
+    );
+    """,
 )
 
 SEED_SLABS: tuple[tuple[Any, ...], ...] = (
@@ -343,6 +355,49 @@ class SQLiteRepository:
                     logger.exception("SQLite schema migration failed; rolling back")
                     await conn.rollback()
                     raise
+
+            # Ensure DPDP deletion audit table exists even on pre-seeded v1 databases.
+            await conn.execute(SCHEMA_V1_STATEMENTS[-1])
+            await conn.commit()
+
+    async def record_data_deletion_request(
+        self,
+        *,
+        request_id: str,
+        requester_name: str,
+        contact: str,
+        order_id: str | None,
+        reason: str | None,
+        consent_confirmed: bool,
+        recorded_at: str,
+    ) -> None:
+        conn = self._require_conn()
+        async with self._write_lock:
+            await conn.execute(
+                """
+                INSERT INTO data_deletion_requests (
+                    request_id,
+                    requester_name,
+                    contact,
+                    order_id,
+                    reason,
+                    consent_confirmed,
+                    status,
+                    recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    request_id,
+                    requester_name,
+                    contact,
+                    order_id,
+                    reason,
+                    1 if consent_confirmed else 0,
+                    "RECEIVED",
+                    recorded_at,
+                ),
+            )
+            await conn.commit()
 
     async def _seed_if_empty(self) -> None:
         conn = self._require_conn()

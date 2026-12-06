@@ -18,6 +18,7 @@ from backend.app.api.routes_auth import router as auth_router
 from backend.app.api.routes_health import router as health_router
 from backend.app.api.routes_inventory import router as inventory_router
 from backend.app.api.routes_orders import router as orders_router
+from backend.app.api.routes_privacy import router as privacy_router
 from backend.app.api.routes_webhooks import router as webhooks_router
 from backend.app.api.ws_live import router as ws_live_router
 from backend.app.config import PROJECT_ROOT, Settings, get_settings
@@ -315,6 +316,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(inventory_router)
     app.include_router(orders_router)
+    app.include_router(privacy_router)
     app.include_router(webhooks_router)
     app.include_router(ws_live_router)
 
@@ -346,7 +348,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         index_file = frontend_dist / "index.html"
         if index_file.is_file():
-            return FileResponse(str(index_file))
+            return FileResponse(
+                str(index_file),
+                headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+            )
         return JSONResponse(
             status_code=200,
             content={

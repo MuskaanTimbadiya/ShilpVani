@@ -109,7 +109,7 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
 
   return (
     <div
-      className="fixed inset-x-0 bottom-0 top-16 z-40 flex items-center justify-center bg-[var(--backdrop-scrim)] p-4"
+      className="fixed inset-x-0 bottom-0 top-16 z-40 flex items-center justify-center bg-[var(--backdrop-scrim)] p-4 backdrop-blur-md"
       role="alertdialog"
       aria-modal="true"
       aria-live="assertive"
@@ -117,24 +117,24 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
     >
       <div
         ref={dialogRef}
-        className="w-full max-w-lg rounded-modal border-2 border-status-warning bg-surface-overlay p-6 shadow-[0_20px_48px_rgba(0,0,0,0.65)]"
+        className="sv-glass-elevated w-full max-w-lg rounded-modal border-2 border-status-warning/65 p-6 shadow-[0_24px_60px_-16px_rgba(20,32,42,0.28)]"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
             <StatusBadge label="Policy Gate Active" tone="warning" />
             <h2
               id="owner-approval-title"
-              className="mt-2 text-[18px] font-semibold text-ink-primary"
+              className="mt-2 text-[18px] font-bold text-ink-primary"
             >
               Owner Approval Required — Out-of-Policy Discount
             </h2>
           </div>
-          <span className="tabular-nums-mono rounded-badge border border-status-warning/40 bg-[var(--status-warning-tint)] px-2.5 py-1 text-xs font-bold text-status-warning">
+          <span className="tabular-nums-mono rounded-badge border border-status-warning/40 bg-[var(--status-warning-tint)] px-3 py-1 text-xs font-bold text-status-warning">
             {remainingSec}s
           </span>
         </div>
 
-        <div className="mt-4 grid grid-cols-3 gap-3 rounded-card border border-border-subtle bg-surface-elevated p-3.5 text-xs">
+        <div className="mt-4 grid grid-cols-3 gap-3 rounded-[18px] border border-border-subtle bg-[var(--surface-card)] p-3.5 text-xs shadow-sm">
           <div>
             <span className="text-ink-muted">Requested</span>
             <p className="tabular-nums-mono mt-0.5 text-base font-bold text-status-warning">
@@ -155,7 +155,7 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
           </div>
         </div>
 
-        <div className="mt-3 rounded-control border border-border-subtle bg-surface-inset p-3 text-xs text-ink-secondary">
+        <div className="mt-3 rounded-[14px] border border-border-subtle bg-[var(--surface-panel)] p-3 text-xs text-ink-secondary">
           <span className="font-semibold text-ink-primary">
             {gate.deity_name} ({gate.size_inches}&quot; {gate.marble_type})
           </span>{" "}
@@ -166,12 +166,12 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
         </div>
 
         <div className="mt-4">
-          <p className="text-xs text-voice-live">
+          <p className="text-xs font-medium text-voice-live">
             Waiting for Owner&apos;s spoken approval (&ldquo;Haan, approve kar do&rdquo;)...
           </p>
-          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-inset">
+          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-inset)]">
             <div
-              className="h-full bg-status-warning transition-[width] duration-300"
+              className="h-full rounded-full bg-status-warning transition-[width] duration-300"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -179,7 +179,7 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
 
         <div className="mt-5 border-t border-border-subtle pt-4">
           {!isOwner ? (
-            <p className="mb-3 rounded-control border border-border-strong bg-surface-elevated px-3 py-2 text-xs text-ink-secondary">
+            <p className="mb-3 rounded-[14px] border border-border-subtle bg-[var(--surface-panel)] px-3 py-2 text-xs text-ink-secondary">
               Switch role to <strong className="text-ink-primary">Shop Owner</strong> in the header
               to use the manual 4-digit PIN fallback.
             </p>
@@ -203,16 +203,16 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
                 value={pin}
                 onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
                 placeholder="••••"
-                className="tabular-nums-mono mt-1 h-12 w-full rounded-badge border border-border-strong bg-surface-inset px-3 text-base tracking-[0.3em] text-ink-primary disabled:opacity-50"
+                className="tabular-nums-mono mt-1 h-12 w-full rounded-badge border border-border-subtle bg-[var(--surface-control)] px-4 text-base tracking-[0.3em] text-ink-primary shadow-sm focus:border-border-strong focus:outline-none disabled:opacity-50"
               />
             </div>
 
-            <div className="flex gap-3">
+            <div className="flex gap-2.5">
               <button
                 type="button"
                 disabled={!isOwner || submitting}
                 onClick={() => void handleDecision("APPROVE")}
-                className="min-h-[48px] rounded-control bg-status-success px-4 text-xs font-bold text-ink-inverse disabled:cursor-not-allowed disabled:opacity-50"
+                className="min-h-[48px] rounded-badge bg-status-success px-5 text-xs font-bold text-[var(--text-inverse)] shadow-sm transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {submitting ? "Verifying..." : "Approve Discount"}
               </button>
@@ -220,7 +220,7 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
                 type="button"
                 disabled={!isOwner || submitting}
                 onClick={() => void handleDecision("REJECT")}
-                className="min-h-[48px] rounded-control border border-status-danger bg-surface-panel px-4 text-xs font-semibold text-status-danger disabled:cursor-not-allowed disabled:opacity-50"
+                className="min-h-[48px] rounded-badge border border-status-danger/40 bg-[var(--surface-control)] px-4 text-xs font-semibold text-status-danger shadow-sm hover:bg-[var(--surface-card-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Reject
               </button>

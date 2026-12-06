@@ -206,3 +206,19 @@ export interface WsEnvelope {
   payload: Record<string, unknown>;
   ts: string;
 }
+
+export interface DataDeletionRequestPayload {
+  requester_name: string;
+  contact: string;
+  order_id?: string;
+  reason?: string;
+  consent_confirmed: boolean;
+}
+
+export interface DataDeletionResponse {
+  request_id: string;
+  status: "RECEIVED";
+  sla_days: number;
+  recorded_at: string;
+  message: string;
+}

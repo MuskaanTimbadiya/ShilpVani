@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import containerQueries from "@tailwindcss/container-queries";
 
 const config: Config = {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
@@ -33,9 +34,19 @@ const config: Config = {
           danger: "var(--status-danger)",
           neutral: "var(--status-neutral)",
         },
+        corbel: {
+          sky: "var(--cb-sky)",
+          mint: "var(--cb-mint)",
+          lemon: "var(--cb-lemon)",
+          coral: "var(--cb-coral)",
+          ocean: "var(--cb-ocean)",
+          pill: "var(--cb-pill)",
+          onPill: "var(--cb-on-pill)",
+        },
       },
       fontFamily: {
         sans: [
+          "Urbanist",
           "Inter",
           "Noto Sans Devanagari",
           "-apple-system",
@@ -50,14 +61,14 @@ const config: Config = {
         ],
       },
       borderRadius: {
-        badge: "4px",
-        control: "6px",
-        card: "8px",
-        modal: "12px",
+        badge: "999px",
+        control: "14px",
+        card: "22px",
+        modal: "28px",
       },
     },
   },
-  plugins: [],
+  plugins: [containerQueries],
 };
 
 export default config;

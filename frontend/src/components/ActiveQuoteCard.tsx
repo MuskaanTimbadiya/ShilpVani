@@ -15,6 +15,7 @@ interface ActiveQuoteCardProps {
   role: UserRole;
   pulseTick: number;
   isShowroomFocused?: boolean;
+  onOpenPrivacyPolicy?: () => void;
   onCustomerUpdated: (payload: {
     order_id: string;
     customer_name: string;
@@ -51,6 +52,7 @@ export function ActiveQuoteCard({
   role,
   pulseTick,
   isShowroomFocused = true,
+  onOpenPrivacyPolicy,
   onCustomerUpdated,
   onReceiptUpdated,
 }: ActiveQuoteCardProps) {
@@ -58,6 +60,7 @@ export function ActiveQuoteCard({
   const [isEditingCustomer, setIsEditingCustomer] = useState(false);
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
+  const [hasConsent, setHasConsent] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [isSavingCustomer, setIsSavingCustomer] = useState(false);
@@ -84,11 +87,11 @@ export function ActiveQuoteCard({
   if (!quote) {
     return (
       <div
-        className={`rounded-card border border-dashed border-border-strong bg-surface-elevated p-5 ${
-          isShowroomFocused ? "ring-1 ring-border-subtle" : ""
+        className={`sv-glass-elevated rounded-card p-5 ${
+          isShowroomFocused ? "ring-1 ring-[var(--border-subtle)]" : ""
         }`}
       >
-        <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
           Active Quote Summary
         </p>
         <p className="mt-2 text-sm text-ink-secondary">
@@ -122,6 +125,10 @@ export function ActiveQuoteCard({
       setEditError("Enter WhatsApp number in E.164 format (e.g., +919829012345).");
       return;
     }
+    if (!hasConsent) {
+      setEditError("Please confirm customer consent for WhatsApp updates before saving.");
+      return;
+    }
 
     setIsSavingCustomer(true);
     setEditError(null);
@@ -133,6 +140,7 @@ export function ActiveQuoteCard({
       });
       onCustomerUpdated(updated);
       setIsEditingCustomer(false);
+      setHasConsent(false);
       setStatusFeedback("Customer contact saved.");
     } catch (err: unknown) {
       // Never wipe user-typed fields when save fails.
@@ -178,7 +186,7 @@ export function ActiveQuoteCard({
   return (
     <section
       aria-label="Active Quote Summary"
-      className={`rounded-card border bg-surface-elevated p-5 transition-colors duration-150 ${borderPulseClass}`}
+      className={`sv-glass-elevated rounded-card bg-gradient-to-br from-[var(--surface-elevated)] via-[var(--surface-card)] to-[var(--surface-quote-accent)] p-5 transition-all duration-150 ${borderPulseClass}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="tabular-nums-mono text-xs font-semibold text-ink-secondary">
@@ -234,6 +242,9 @@ export function ActiveQuoteCard({
           <p className="tabular-nums-mono mt-1 text-[32px] font-bold leading-[38px] tracking-[-0.02em] text-ink-primary">
             {formatInr(quote.quoted_amount)}
           </p>
+          <p className="mt-0.5 text-[11px] font-medium text-ink-muted">
+            GST &amp; standard crating included &bull; No hidden fees
+          </p>
         </div>
       </div>
 
@@ -271,9 +282,10 @@ export function ActiveQuoteCard({
                     setEditPhone(quote.customer_phone ?? "");
                     setEditError(null);
                   }
+                  setHasConsent(false);
                   setIsEditingCustomer((v) => !v);
                 }}
-                className="min-h-[36px] rounded-control border border-border-strong bg-surface-inset px-2.5 text-xs font-medium text-ink-secondary hover:text-ink-primary"
+                className="min-h-[34px] rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3 text-xs font-semibold text-ink-secondary shadow-sm transition-colors hover:bg-[var(--surface-card-hover)] hover:text-ink-primary"
               >
                 {isEditingCustomer ? "Cancel" : "Edit"}
               </button>
@@ -288,14 +300,14 @@ export function ActiveQuoteCard({
         {statusFeedback ? (
           <p
             role="status"
-            className="mt-2 rounded-control border border-status-success/40 bg-[var(--status-success-tint)] px-2.5 py-1.5 text-xs font-medium text-status-success"
+            className="mt-2 rounded-[14px] border border-status-success/35 bg-[var(--status-success-tint)] px-3 py-1.5 text-xs font-medium text-status-success"
           >
             {statusFeedback}
           </p>
         ) : null}
 
         {isEditingCustomer && quote.order_id ? (
-          <div className="mt-3 space-y-2 rounded-control border border-border-strong bg-surface-inset p-3">
+          <div className="mt-3 space-y-2.5 rounded-[18px] border border-border-subtle bg-[var(--surface-panel)] p-3.5 shadow-sm">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
                 <label className="block text-[11px] font-semibold uppercase text-ink-muted" htmlFor="cust-name">
@@ -306,7 +318,7 @@ export function ActiveQuoteCard({
                   type="text"
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  className="mt-1 h-10 w-full rounded-badge border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                  className="mt-1 h-10 w-full rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3 text-xs text-ink-primary focus:border-border-strong focus:outline-none"
                 />
               </div>
               <div>
@@ -319,16 +331,46 @@ export function ActiveQuoteCard({
                   value={editPhone}
                   onChange={(e) => setEditPhone(e.target.value)}
                   placeholder="+919829012345"
-                  className="tabular-nums-mono mt-1 h-10 w-full rounded-badge border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                  className="tabular-nums-mono mt-1 h-10 w-full rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3 text-xs text-ink-primary focus:border-border-strong focus:outline-none"
                 />
               </div>
             </div>
-            {editError ? <p className="text-xs text-status-danger">{editError}</p> : null}
+            <label
+              htmlFor="cust-consent"
+              className="flex cursor-pointer items-start gap-2 rounded-[12px] border border-border-subtle bg-[var(--surface-control)] p-2.5 text-[11.5px] leading-snug text-ink-secondary"
+            >
+              <input
+                id="cust-consent"
+                type="checkbox"
+                checked={hasConsent}
+                onChange={(e) => {
+                  setHasConsent(e.target.checked);
+                  if (editError) setEditError(null);
+                }}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+              />
+              <span>
+                Customer explicitly consents to receiving quote &amp; GST receipt updates on WhatsApp (
+                {onOpenPrivacyPolicy ? (
+                  <button
+                    type="button"
+                    onClick={onOpenPrivacyPolicy}
+                    className="font-semibold text-ink-primary underline underline-offset-2"
+                  >
+                    Privacy Policy
+                  </button>
+                ) : (
+                  "Privacy Policy"
+                )}
+                ).
+              </span>
+            </label>
+            {editError ? <p role="alert" className="text-xs font-medium text-status-danger">{editError}</p> : null}
             <button
               type="button"
               disabled={isSavingCustomer}
               onClick={() => void handleSaveCustomer()}
-              className="min-h-[44px] rounded-control bg-voice-live px-4 text-xs font-semibold text-ink-inverse disabled:opacity-50"
+              className="min-h-[42px] rounded-badge bg-corbel-pill px-5 text-xs font-semibold text-corbel-onPill shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {isSavingCustomer ? "Saving..." : "Save Contact"}
             </button>
@@ -336,7 +378,7 @@ export function ActiveQuoteCard({
         ) : null}
 
         {quote.receipt_status === "DELIVERY_FAILED" && quote.order_id ? (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-control border border-status-danger/40 bg-[var(--status-danger-tint)] p-2.5">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[16px] border border-status-danger/35 bg-[var(--status-danger-tint)] p-3">
             <p className="text-xs text-status-danger">
               {quote.receipt_error ?? "Saved to ledger, but WhatsApp receipt failed."}
             </p>
@@ -345,7 +387,7 @@ export function ActiveQuoteCard({
                 type="button"
                 disabled={isRetryingReceipt}
                 onClick={() => void handleRetryWhatsApp()}
-                className="min-h-[44px] rounded-control border border-status-danger bg-surface-panel px-3 text-xs font-semibold text-status-danger hover:bg-surface-elevated disabled:opacity-50"
+                className="min-h-[40px] rounded-badge border border-status-danger/40 bg-[var(--surface-control)] px-3.5 text-xs font-semibold text-status-danger shadow-sm hover:bg-[var(--surface-card-hover)] disabled:opacity-50"
               >
                 {isRetryingReceipt ? "Retrying..." : "Retry WhatsApp"}
               </button>
@@ -354,7 +396,7 @@ export function ActiveQuoteCard({
         ) : null}
 
         {quote.receipt_status === "MOCK_SENT" && quote.receipt_preview ? (
-          <p className="mt-2 whitespace-pre-line rounded-control border border-border-subtle bg-surface-inset p-2 text-[11px] text-ink-secondary">
+          <p className="mt-2 whitespace-pre-line rounded-[14px] border border-border-subtle bg-[var(--surface-panel)] p-2.5 text-[11px] text-ink-secondary">
             {quote.receipt_preview}
           </p>
         ) : null}

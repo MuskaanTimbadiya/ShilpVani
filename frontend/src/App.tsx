@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MicCapture, MicPermissionDeniedError } from "./audio/micCapture";
 import { PcmPlayer } from "./audio/pcmPlayer";
 import { ActiveQuoteCard } from "./components/ActiveQuoteCard";
+import { CookieConsentBanner, type CookieConsentDecision } from "./components/CookieConsentBanner";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HeaderBar } from "./components/HeaderBar";
 import { KarigarStageBoard } from "./components/KarigarStageBoard";
+import { LegalComplianceModal, type LegalTab } from "./components/LegalComplianceModal";
 import { NotFoundPage } from "./components/NotFoundPage";
 import { OwnerApprovalModal } from "./components/OwnerApprovalModal";
 import { SlabInventoryTable } from "./components/SlabInventoryTable";
@@ -20,11 +22,21 @@ import {
   switchOperationalRole,
 } from "./services/apiClient";
 import { LiveWsClient } from "./services/wsClient";
+import CorbelDashboard, {
+  type CorbelPalette,
+  type CorbelTheme,
+} from "@/components/ui/corbel-sales-dashboard";
 import { ConsoleProvider, useConsoleStore } from "./state/consoleStore";
 import type { ConsoleMode, MoortiOrder, UserRole } from "./types/contracts";
 
-type RightTab = "BOARD" | "INVENTORY";
-type MobileTab = "VOICE" | "BOARD" | "SLABS";
+type RightTab = "BOARD" | "INVENTORY" | "ANALYTICS";
+type MobileTab = "VOICE" | "BOARD" | "SLABS" | "ANALYTICS";
+
+const OWNER_NAME_BY_ROLE: Record<UserRole, string> = {
+  SALESPERSON: "Showroom Salesperson",
+  SUPERVISOR: "Workshop Supervisor",
+  SHOP_OWNER: "Shop Owner",
+};
 
 function isConsoleRootPath(path: string): boolean {
   return path === "/" || path === "/index.html";
@@ -38,9 +50,77 @@ function ShilpVaniConsole({
   onNavigateHome: () => void;
 }) {
   const { state, dispatch } = useConsoleStore();
-  const [rightTab, setRightTab] = useState<RightTab>("BOARD");
+  const [rightTab, setRightTab] = useState<RightTab>("ANALYTICS");
   const [mobileTab, setMobileTab] = useState<MobileTab>("VOICE");
   const [searchQuery, setSearchQuery] = useState("");
+  const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
+  const [cookieConsent, setCookieConsent] = useState<CookieConsentDecision>(() => {
+    try {
+      const saved = window.localStorage.getItem("shilpvani_cookie_consent_v1");
+      if (saved === "all" || saved === "essential") return saved;
+    } catch {
+      /* storage unavailable */
+    }
+    return "unset";
+  });
+  const [theme, setTheme] = useState<CorbelTheme>(() => {
+    try {
+      const consent = window.localStorage.getItem("shilpvani_cookie_consent_v1");
+      if (consent === "all") {
+        const savedTheme = window.localStorage.getItem("shilpvani_theme");
+        if (savedTheme === "dark" || savedTheme === "light") return savedTheme;
+      }
+    } catch {
+      /* storage unavailable */
+    }
+    return "light";
+  });
+  const [palette, setPalette] = useState<CorbelPalette>("pastel");
+
+  const handleCookieDecision = useCallback(
+    (choice: "essential" | "all") => {
+      setCookieConsent(choice);
+      try {
+        window.localStorage.setItem("shilpvani_cookie_consent_v1", choice);
+        if (choice === "all") {
+          window.localStorage.setItem("shilpvani_theme", theme);
+        } else {
+          window.localStorage.removeItem("shilpvani_theme");
+        }
+      } catch {
+        /* storage unavailable */
+      }
+    },
+    [theme]
+  );
+
+  const handleClearLocalPreferences = useCallback(() => {
+    setCookieConsent("essential");
+    try {
+      window.localStorage.setItem("shilpvani_cookie_consent_v1", "essential");
+      window.localStorage.removeItem("shilpvani_theme");
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("dark", theme === "dark");
+    root.dataset.theme = theme;
+    root.dataset.palette = palette;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#0c1216" : "#e6ecef");
+    }
+    if (cookieConsent === "all") {
+      try {
+        window.localStorage.setItem("shilpvani_theme", theme);
+      } catch {
+        /* storage unavailable */
+      }
+    }
+  }, [theme, palette, cookieConsent]);
 
   const wsRef = useRef<LiveWsClient | null>(null);
   const micRef = useRef<MicCapture | null>(null);
@@ -68,7 +148,6 @@ function ShilpVaniConsole({
           return;
         }
         dispatch({ type: "INIT_SUCCESS", health: healthData, session: sessionData });
-        setRightTab(sessionData.mode === "WORKSHOP" ? "BOARD" : "INVENTORY");
         void hydrateWorkspace();
       })
       .catch((err: unknown) => {
@@ -94,7 +173,9 @@ function ShilpVaniConsole({
       document.title = "Page Not Found (404) — ShilpVani";
       return;
     }
-    if (rightTab === "INVENTORY") {
+    if (rightTab === "ANALYTICS") {
+      document.title = "Sales Analytics — ShilpVani";
+    } else if (rightTab === "INVENTORY") {
       document.title = "Marble Slab Inventory — ShilpVani";
     } else if (state.session?.mode === "WORKSHOP") {
       document.title = "Karigar Stage Board — ShilpVani";
@@ -229,7 +310,9 @@ function ShilpVaniConsole({
     if (!state.session) {
       return;
     }
-    setRightTab(nextMode === "WORKSHOP" ? "BOARD" : "INVENTORY");
+    if (rightTab !== "ANALYTICS") {
+      setRightTab(nextMode === "WORKSHOP" ? "BOARD" : "INVENTORY");
+    }
     try {
       const updated = await switchOperationalRole({ role: state.session.role, mode: nextMode });
       dispatch({ type: "SESSION_UPDATED", session: updated });
@@ -320,7 +403,16 @@ function ShilpVaniConsole({
   const availableSlabCount = state.slabs.filter((s) => s.status === "AVAILABLE").length;
 
   return (
-    <div className="flex h-dvh w-full max-w-full flex-col overflow-hidden bg-surface-canvas text-ink-primary">
+    <div className="relative isolate flex h-dvh w-full max-w-full flex-col overflow-hidden bg-surface-canvas font-sans text-ink-primary">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+      <div className="sv-mesh pointer-events-none fixed inset-0 -z-10 overflow-hidden" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </div>
+
       <HeaderBar
         health={state.health}
         session={state.session}
@@ -330,6 +422,8 @@ function ShilpVaniConsole({
         audioActivity={state.audioActivity}
         micRms={state.micRms}
         aiRms={state.aiRms}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
         onLogoClick={() => {
           onNavigateHome();
           setMobileTab("VOICE");
@@ -346,10 +440,10 @@ function ShilpVaniConsole({
       {state.feedbackBanner ? (
         <div
           role={state.feedbackBanner.tone === "danger" ? "alert" : "status"}
-          className={`z-30 flex items-center justify-between gap-2 border-b px-4 py-2 text-xs font-medium ${
+          className={`z-30 flex items-center justify-between gap-2 border-b px-4 py-2 text-xs font-semibold backdrop-blur-md ${
             state.feedbackBanner.tone === "danger"
-              ? "border-status-danger/40 bg-[var(--status-danger-tint)] text-status-danger"
-              : "border-status-success/40 bg-[var(--status-success-tint)] text-status-success"
+              ? "border-status-danger/30 bg-[var(--status-danger-tint)] text-status-danger"
+              : "border-status-success/30 bg-[var(--status-success-tint)] text-status-success"
           }`}
         >
           <span>{state.feedbackBanner.message}</span>
@@ -357,7 +451,7 @@ function ShilpVaniConsole({
             type="button"
             onClick={() => dispatch({ type: "CLEAR_FEEDBACK" })}
             aria-label="Dismiss notification"
-            className="rounded-badge px-2 py-0.5 text-[11px] font-semibold hover:opacity-80"
+            className="rounded-badge bg-[var(--surface-control)] px-2.5 py-0.5 text-[11px] font-semibold shadow-sm hover:bg-[var(--surface-card-hover)]"
           >
             Dismiss
           </button>
@@ -368,7 +462,7 @@ function ShilpVaniConsole({
       {state.voiceStatus === "RECONNECTING" ? (
         <div
           role="alert"
-          className="z-30 flex items-center justify-between border-b border-status-warning/40 bg-[var(--status-warning-tint)] px-4 py-2 text-xs font-medium text-status-warning"
+          className="z-30 flex items-center justify-between border-b border-status-warning/30 bg-[var(--status-warning-tint)] px-4 py-2 text-xs font-semibold text-status-warning backdrop-blur-md"
         >
           <span>Reconnecting voice link (Attempt {state.reconnectAttempt} of 3)...</span>
         </div>
@@ -377,7 +471,7 @@ function ShilpVaniConsole({
       {state.voiceStatus === "DISCONNECTED" || state.voiceStatus === "MIC_DENIED" || state.voiceError ? (
         <div
           role="alert"
-          className="z-30 flex flex-wrap items-center justify-between gap-2 border-b border-status-danger/40 bg-[var(--status-danger-tint)] px-4 py-2 text-xs text-status-danger"
+          className="z-30 flex flex-wrap items-center justify-between gap-2 border-b border-status-danger/30 bg-[var(--status-danger-tint)] px-4 py-2 text-xs font-medium text-status-danger backdrop-blur-md"
         >
           <span>
             {state.voiceStatus === "MIC_DENIED"
@@ -387,21 +481,22 @@ function ShilpVaniConsole({
           <button
             type="button"
             onClick={() => void startVoicePipeline()}
-            className="rounded-control border border-status-danger bg-surface-panel px-2.5 py-1 text-xs font-semibold text-status-danger"
+            className="rounded-badge bg-corbel-pill px-3 py-1 text-xs font-semibold text-corbel-onPill shadow-sm hover:opacity-90"
           >
             Reconnect Voice
           </button>
         </div>
       ) : null}
 
-      {/* Mobile 3-Tab Switcher (< 1024px) */}
+      {/* Mobile 4-Tab Switcher (< 1024px) */}
       <nav
         aria-label="Mobile Console Sections"
-        className="grid grid-cols-3 border-b border-border-subtle bg-surface-panel lg:hidden"
+        className="sv-glass grid grid-cols-4 gap-1 border-b border-border-subtle px-2 py-1.5 lg:hidden"
       >
         {(
           [
             ["VOICE", "Voice & Quote"],
+            ["ANALYTICS", "Analytics"],
             ["BOARD", "Karigar Board"],
             ["SLABS", "Slabs"],
           ] as [MobileTab, string][]
@@ -413,11 +508,12 @@ function ShilpVaniConsole({
               setMobileTab(tabKey);
               if (tabKey === "BOARD") setRightTab("BOARD");
               if (tabKey === "SLABS") setRightTab("INVENTORY");
+              if (tabKey === "ANALYTICS") setRightTab("ANALYTICS");
             }}
-            className={`min-h-[44px] border-b-2 text-xs font-semibold ${
+            className={`min-h-[38px] truncate rounded-badge px-2 text-[11px] font-semibold transition-all sm:text-xs ${
               mobileTab === tabKey
-                ? "border-voice-live text-voice-live"
-                : "border-transparent text-ink-secondary"
+                ? "bg-corbel-pill text-corbel-onPill shadow-sm"
+                : "text-ink-secondary hover:bg-[var(--surface-control)] hover:text-ink-primary"
             }`}
           >
             {label}
@@ -425,24 +521,27 @@ function ShilpVaniConsole({
         ))}
       </nav>
 
-      <main className="grid min-h-0 min-w-0 flex-1 grid-cols-1 overflow-y-auto overflow-x-hidden lg:grid-cols-[minmax(380px,40%)_1fr] lg:overflow-hidden">
+      <main
+        id="main-content"
+        className="grid min-h-0 min-w-0 flex-1 grid-cols-1 overflow-y-auto overflow-x-hidden lg:grid-cols-[minmax(380px,40%)_1fr] lg:gap-3.5 lg:overflow-hidden lg:p-3.5"
+      >
         {/* Left Panel: Voice & Commercial Engine */}
         <section
           aria-label="Voice and Quote Console"
           className={`${
             mobileTab === "VOICE" ? "flex" : "hidden lg:flex"
-          } min-h-0 min-w-0 flex-col gap-4 border-b border-border-subtle bg-surface-panel p-4 lg:border-b-0 lg:border-r`}
+          } sv-glass min-h-0 min-w-0 flex-col gap-3.5 p-3.5 lg:rounded-card`}
         >
           {state.isInitializing ? (
-            <div className="rounded-card border border-border-subtle bg-surface-elevated p-5">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
+            <div className="sv-glass-elevated rounded-card p-5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
                 Active Quote Summary
               </p>
               <p className="mt-2 text-sm text-ink-secondary">Initializing operational session...</p>
             </div>
           ) : !state.session ? (
-            <div className="rounded-card border border-border-subtle bg-surface-elevated p-5">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
+            <div className="sv-glass-elevated rounded-card p-5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
                 Active Quote Summary
               </p>
               <p className="mt-2 text-sm text-ink-secondary">
@@ -458,6 +557,7 @@ function ShilpVaniConsole({
               role={state.session.role}
               pulseTick={state.quotePulseTick}
               isShowroomFocused={state.session.mode === "SHOWROOM"}
+              onOpenPrivacyPolicy={() => setLegalTab("privacy")}
               onCustomerUpdated={(payload) =>
                 dispatch({ type: "APPLY_CUSTOMER_UPDATE", ...payload })
               }
@@ -478,38 +578,59 @@ function ShilpVaniConsole({
           aria-label="Workshop and Slab Operations"
           className={`${
             mobileTab !== "VOICE" ? "flex" : "hidden lg:flex"
-          } min-h-0 min-w-0 flex-col bg-surface-canvas p-4`}
+          } min-h-0 min-w-0 flex-col p-3 lg:p-0`}
         >
           {state.hydrateError ? (
             <div
               role="alert"
-              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-control border border-status-danger/40 bg-[var(--status-danger-tint)] px-3 py-2 text-xs text-status-danger"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[16px] border border-status-danger/30 bg-[var(--status-danger-tint)] px-3.5 py-2.5 text-xs font-medium text-status-danger backdrop-blur-md"
             >
               <span>{state.hydrateError}</span>
               <button
                 type="button"
                 onClick={() => void hydrateWorkspace()}
-                className="min-h-[32px] rounded-control border border-status-danger bg-surface-panel px-2.5 text-xs font-semibold text-status-danger"
+                className="min-h-[32px] rounded-badge bg-corbel-pill px-3 text-xs font-semibold text-corbel-onPill shadow-sm hover:opacity-90"
               >
                 Retry Load
               </button>
             </div>
           ) : null}
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <div role="tablist" aria-label="Operations Board Tabs" className="hidden gap-4 lg:flex">
+            <div
+              role="tablist"
+              aria-label="Operations Board Tabs"
+              className="hidden items-center gap-1 rounded-badge bg-[var(--surface-inset)] p-1 backdrop-blur-md lg:inline-flex"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === "ANALYTICS"}
+                onClick={() => setRightTab("ANALYTICS")}
+                className={`rounded-badge px-3.5 py-1.5 text-[13px] font-semibold transition-all ${
+                  rightTab === "ANALYTICS"
+                    ? "bg-[var(--surface-overlay)] text-ink-primary shadow-[0_4px_12px_-4px_rgba(20,32,42,0.16)]"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                Sales Analytics
+              </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={rightTab === "BOARD"}
                 onClick={() => setRightTab("BOARD")}
-                className={`border-b-2 pb-1.5 text-sm font-semibold transition-colors ${
+                className={`rounded-badge px-3.5 py-1.5 text-[13px] font-semibold transition-all ${
                   rightTab === "BOARD"
-                    ? "border-voice-live text-ink-primary"
-                    : "border-transparent text-ink-secondary hover:text-ink-primary"
+                    ? "bg-[var(--surface-overlay)] text-ink-primary shadow-[0_4px_12px_-4px_rgba(20,32,42,0.16)]"
+                    : "text-ink-secondary hover:text-ink-primary"
                 }`}
               >
                 Karigar Stage Board{" "}
-                <span className="tabular-nums-mono ml-1 rounded-badge bg-surface-elevated px-1.5 py-0.5 text-[11px]">
+                <span
+                  className={`tabular-nums-mono ml-1.5 rounded-badge px-1.5 py-0.5 text-[11px] ${
+                    rightTab === "BOARD" ? "bg-[var(--surface-inset)] text-ink-primary" : "bg-[var(--surface-control)] text-ink-secondary"
+                  }`}
+                >
                   {state.orders.length}
                 </span>
               </button>
@@ -518,35 +639,61 @@ function ShilpVaniConsole({
                 role="tab"
                 aria-selected={rightTab === "INVENTORY"}
                 onClick={() => setRightTab("INVENTORY")}
-                className={`border-b-2 pb-1.5 text-sm font-semibold transition-colors ${
+                className={`rounded-badge px-3.5 py-1.5 text-[13px] font-semibold transition-all ${
                   rightTab === "INVENTORY"
-                    ? "border-voice-live text-ink-primary"
-                    : "border-transparent text-ink-secondary hover:text-ink-primary"
+                    ? "bg-[var(--surface-overlay)] text-ink-primary shadow-[0_4px_12px_-4px_rgba(20,32,42,0.16)]"
+                    : "text-ink-secondary hover:text-ink-primary"
                 }`}
               >
                 Marble Slab Inventory{" "}
-                <span className="tabular-nums-mono ml-1 rounded-badge bg-surface-elevated px-1.5 py-0.5 text-[11px]">
+                <span
+                  className={`tabular-nums-mono ml-1.5 rounded-badge px-1.5 py-0.5 text-[11px] ${
+                    rightTab === "INVENTORY" ? "bg-[var(--surface-inset)] text-ink-primary" : "bg-[var(--surface-control)] text-ink-secondary"
+                  }`}
+                >
                   {availableSlabCount}
                 </span>
               </button>
             </div>
 
-            <div className="w-full sm:w-64 lg:ml-auto">
-              <label htmlFor="ops-search" className="sr-only">
-                Filter orders or slabs
-              </label>
-              <input
-                id="ops-search"
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter deity, karigar, slab ID..."
-                className="h-9 w-full rounded-control border border-border-subtle bg-surface-panel px-3 text-xs text-ink-primary placeholder:text-ink-muted focus:border-border-strong"
-              />
-            </div>
+            {rightTab !== "ANALYTICS" ? (
+              <div className="w-full sm:w-64 lg:ml-auto">
+                <label htmlFor="ops-search" className="sr-only">
+                  Filter orders or slabs
+                </label>
+                <input
+                  id="ops-search"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter deity, karigar, slab ID..."
+                  className="h-9 w-full rounded-badge border border-border-subtle bg-[var(--surface-control)] px-4 text-xs text-ink-primary shadow-sm backdrop-blur-md placeholder:text-ink-muted focus:border-border-strong focus:bg-[var(--surface-card-hover)] focus:outline-none"
+                />
+              </div>
+            ) : null}
           </div>
 
-          {rightTab === "INVENTORY" ? (
+          {rightTab === "ANALYTICS" ? (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <CorbelDashboard
+                embedded
+                storeName="ShilpVani Studio"
+                ownerName={OWNER_NAME_BY_ROLE[state.session?.role ?? "SALESPERSON"]}
+                palette={palette}
+                theme={theme}
+                onThemeChange={setTheme}
+                onPaletteChange={setPalette}
+                onOpenLegal={(tabKey) => setLegalTab(tabKey)}
+                workshopData={{
+                  orders: state.orders,
+                  slabs: state.slabs,
+                  session: state.session,
+                  health: state.health,
+                  onSelectOrder: (order) => void handleSelectOrder(order),
+                }}
+              />
+            </div>
+          ) : rightTab === "INVENTORY" ? (
             <SlabInventoryTable
               slabs={state.slabs}
               loading={state.slabsLoading}
@@ -564,6 +711,73 @@ function ShilpVaniConsole({
           )}
         </section>
       </main>
+
+      <footer
+        aria-label="Legal and Business Information"
+        className="sv-glass z-10 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border-subtle px-3 py-1.5 text-[11px] text-ink-muted sm:px-5"
+      >
+        <span className="font-medium text-ink-secondary">
+          ShilpVani Marble Artistry Pvt. Ltd. &bull; Jaipur &amp; Makrana, Rajasthan, India
+        </span>
+        <nav aria-label="Compliance and Policy Links" className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button
+            type="button"
+            onClick={() => setLegalTab("privacy")}
+            className="font-medium underline-offset-2 hover:text-ink-primary hover:underline"
+          >
+            Privacy Policy
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalTab("terms")}
+            className="font-medium underline-offset-2 hover:text-ink-primary hover:underline"
+          >
+            Terms of Service
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalTab("refunds")}
+            className="font-medium underline-offset-2 hover:text-ink-primary hover:underline"
+          >
+            Refund Policy
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalTab("cookies")}
+            className="font-medium underline-offset-2 hover:text-ink-primary hover:underline"
+          >
+            Cookie Settings
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalTab("business")}
+            className="font-medium underline-offset-2 hover:text-ink-primary hover:underline"
+          >
+            Business &amp; SDKs
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalTab("delete")}
+            className="font-semibold text-ink-primary underline-offset-2 hover:underline"
+          >
+            Delete My Data
+          </button>
+        </nav>
+      </footer>
+
+      <LegalComplianceModal
+        isOpen={legalTab !== null}
+        initialTab={legalTab ?? "privacy"}
+        onClose={() => setLegalTab(null)}
+        onOpenCookiePreferences={() => setCookieConsent("unset")}
+        onClearLocalPreferences={handleClearLocalPreferences}
+      />
+
+      <CookieConsentBanner
+        decision={cookieConsent}
+        onDecide={handleCookieDecision}
+        onOpenPolicy={() => setLegalTab("cookies")}
+      />
 
       <OwnerApprovalModal
         gate={state.approvalGate}
