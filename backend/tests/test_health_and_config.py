@@ -10,11 +10,13 @@ from backend.app.main import create_app
 
 def test_settings_defaults_without_secrets() -> None:
     """Ensure baseline settings initialize safely with zero hardcoded secrets."""
-    settings = Settings(gemini_api_key="", twilio_account_sid="", twilio_auth_token="")
+    settings = Settings(_env_file=None, twilio_account_sid="", twilio_auth_token="")
     assert settings.max_auto_discount_pct == 5.0
     assert settings.approval_timeout_seconds == 30
     assert settings.whatsapp_mode == "SANDBOX"
-    assert settings.gemini_live_primary_model == "gemini-live-2.5-flash-preview"
+    assert settings.google_cloud_project == "shilpvani"
+    assert settings.google_cloud_location == "global"
+    assert settings.gemini_live_primary_model == "gemini-live-2.5-flash"
 
 
 def test_health_endpoint_and_security_headers(tmp_path: Path) -> None:

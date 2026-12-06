@@ -54,13 +54,15 @@ npm run start
 ## Google Cloud Run Production Deployment
 
 ### 1. Enable Required Google Cloud APIs & Authenticate
-Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) and enable required APIs:
+Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install), configure local Application Default Credentials (`gcloud auth application-default login`), and enable required APIs:
 
 ```bash
 gcloud auth login
-gcloud config set project YOUR_PROJECT_ID
+gcloud auth application-default login
+gcloud config set project shilpvani
 
 gcloud services enable \
+  aiplatform.googleapis.com \
   run.googleapis.com \
   secretmanager.googleapis.com \
   cloudbuild.googleapis.com \
@@ -68,23 +70,24 @@ gcloud services enable \
   firestore.googleapis.com
 ```
 
-### 2. Configure Secrets in Google Cloud Secret Manager
-Never hardcode credentials or deploy `.env` files. Store all sensitive credentials in Secret Manager and grant the Cloud Run runtime service account `roles/secretmanager.secretAccessor`:
+### 2. Configure IAM & Secrets in Google Cloud Secret Manager
+Never hardcode credentials or deploy `.env` files. Vertex AI Gemini Live authenticates via Application Default Credentials / Cloud Run runtime IAM (`roles/aiplatform.user`), and application secrets are stored in Secret Manager (`roles/secretmanager.secretAccessor`):
 
 ```bash
-# 1. Gemini Live API Key
-gcloud secrets create GEMINI_API_KEY --replication-policy="automatic"
-echo -n "YOUR_GEMINI_API_KEY" | gcloud secrets versions add GEMINI_API_KEY --data-file=-
+# Grant Cloud Run runtime service account access to call Vertex AI Gemini Live
+gcloud projects add-iam-policy-binding shilpvani \
+  --member="serviceAccount:YOUR_PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
+  --role="roles/aiplatform.user"
 
-# 2. Session HMAC Signing Secret (32+ random bytes)
+# 1. Session HMAC Signing Secret (32+ random bytes)
 gcloud secrets create SESSION_SECRET --replication-policy="automatic"
 openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add SESSION_SECRET --data-file=-
 
-# 3. Salted PBKDF2 Owner PIN Hash
+# 2. Salted PBKDF2 Owner PIN Hash
 gcloud secrets create OWNER_PIN_HASH --replication-policy="automatic"
 echo -n "YOUR_PBKDF2_OWNER_PIN_HASH" | gcloud secrets versions add OWNER_PIN_HASH --data-file=-
 
-# 4. (Optional) Twilio WhatsApp Credentials — omit to run in SANDBOX dry-run mode
+# 3. (Optional) Twilio WhatsApp Credentials — omit to run in SANDBOX dry-run mode
 gcloud secrets create TWILIO_ACCOUNT_SID --replication-policy="automatic"
 echo -n "YOUR_TWILIO_ACCOUNT_SID" | gcloud secrets versions add TWILIO_ACCOUNT_SID --data-file=-
 
@@ -92,7 +95,7 @@ gcloud secrets create TWILIO_AUTH_TOKEN --replication-policy="automatic"
 echo -n "YOUR_TWILIO_AUTH_TOKEN" | gcloud secrets versions add TWILIO_AUTH_TOKEN --data-file=-
 
 # Grant Cloud Run runtime service account access to secrets
-for SECRET in GEMINI_API_KEY SESSION_SECRET OWNER_PIN_HASH TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN; do
+for SECRET in SESSION_SECRET OWNER_PIN_HASH TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN; do
   gcloud secrets add-iam-policy-binding "$SECRET" \
     --member="serviceAccount:YOUR_PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
     --role="roles/secretmanager.secretAccessor"
@@ -132,8 +135,8 @@ gcloud run deploy shilpvani \
   --timeout=3600 \
   --max-instances=1 \
   --min-instances=1 \
-  --set-env-vars="APP_ENV=production,DATABASE_URL=sqlite+aiosqlite:////app/data/shilpvani.db,MAX_AUTO_DISCOUNT_PCT=5.0,APPROVAL_TIMEOUT_SECONDS=30,SESSION_TTL_SECONDS=28800,TWILIO_WEBHOOK_AUTH_ENABLED=false" \
-  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,SESSION_SECRET=SESSION_SECRET:latest,OWNER_PIN_HASH=OWNER_PIN_HASH:latest" \
+  --set-env-vars="APP_ENV=production,GOOGLE_CLOUD_PROJECT=shilpvani,GOOGLE_CLOUD_LOCATION=global,DATABASE_URL=sqlite+aiosqlite:////app/data/shilpvani.db,MAX_AUTO_DISCOUNT_PCT=5.0,APPROVAL_TIMEOUT_SECONDS=30,SESSION_TTL_SECONDS=28800,TWILIO_WEBHOOK_AUTH_ENABLED=false" \
+  --set-secrets="SESSION_SECRET=SESSION_SECRET:latest,OWNER_PIN_HASH=OWNER_PIN_HASH:latest" \
   --port=8080
 ```
 

@@ -29,10 +29,14 @@ class Settings(BaseSettings):
     session_secret: str = ""
     session_ttl_seconds: int = Field(default=28800, ge=60, le=86400)
 
-    # Gemini Live API configuration (secret injected via env / Secret Manager)
-    gemini_api_key: str = ""
-    gemini_live_primary_model: str = "gemini-live-2.5-flash-preview"
-    gemini_live_fallback_models: str = "gemini-2.0-flash-live"
+    # Vertex AI Gemini Live configuration (authenticates via ADC / Cloud Run IAM)
+    google_cloud_project: str = "shilpvani"
+    google_cloud_location: str = "global"
+    gemini_live_primary_model: str = "gemini-live-2.5-flash"
+    gemini_live_fallback_models: str = (
+        "gemini-live-2.5-flash-native-audio,"
+        "gemini-live-2.5-flash-preview-native-audio-09-2025"
+    )
 
     # Database configuration
     database_url: str = "sqlite+aiosqlite:///./data/shilpvani.db"

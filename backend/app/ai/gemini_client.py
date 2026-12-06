@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from google import genai
+from google.auth import exceptions as google_auth_exceptions
 from google.genai import errors as genai_errors
 from google.genai import types
 
@@ -26,27 +27,57 @@ STANDARD_FALLBACK_LADDER = (
     "gemini-flash-latest",
     "gemini-3.7-flash",
 )
-_KEY_REDACTION_RE = re.compile(r"AIza[0-9A-Za-z_-]{10,}")
+VERTEX_LIVE_FALLBACK_MODELS = (
+    "gemini-live-2.5-flash",
+    "gemini-live-2.5-flash-native-audio",
+    "gemini-live-2.5-flash-preview-native-audio-09-2025",
+    "gemini-2.0-flash-live-preview-04-09",
+)
+_KEY_REDACTION_RE = re.compile(r"(?:AIza[0-9A-Za-z_-]{10,}|ya29\.[0-9A-Za-z._-]+)")
 
 
 def _safe_error_log_detail(exc: Exception) -> str:
     raw = str(exc)[:300]
-    return _KEY_REDACTION_RE.sub("[REDACTED_KEY]", raw)
+    return _KEY_REDACTION_RE.sub("[REDACTED_CREDENTIAL]", raw)
 
 
-def _is_billing_or_credit_error(exc: Exception) -> bool:
+def _is_credentials_error(exc: Exception) -> bool:
+    if isinstance(
+        exc,
+        (google_auth_exceptions.DefaultCredentialsError, google_auth_exceptions.RefreshError),
+    ):
+        return True
     text = str(exc).lower()
-    return "prepayment credits" in text or ("billing" in text and "depleted" in text)
+    return "default credentials were not found" in text or "application default credentials" in text
+
+
+def _is_permission_or_billing_error(exc: Exception) -> bool:
+    if isinstance(exc, genai_errors.APIError) and getattr(exc, "code", None) == 403:
+        return True
+    text = str(exc).lower()
+    return (
+        "permission_denied" in text
+        or "prepayment credits" in text
+        or ("billing" in text and "depleted" in text)
+        or "aiplatform.googleapis.com" in text
+    )
 
 
 def is_recoverable_genai_error(exc: Exception) -> bool:
     """Return True for transient/model-availability errors defined in the fallback matrix."""
+    if _is_permission_or_billing_error(exc):
+        return False
     if isinstance(exc, genai_errors.APIError):
         code = getattr(exc, "code", None)
         if code in RECOVERABLE_STATUS_CODES:
             return True
     text = str(exc).upper()
-    return any(marker in text for marker in RECOVERABLE_MARKERS)
+    if any(marker in text for marker in RECOVERABLE_MARKERS):
+        return True
+    # Vertex Live WebSocket uses code 1008 and truncates close reasons at 123 bytes ("was not f").
+    return "1008" in text and (
+        "WAS NOT" in text or "NOT FOUND" in text or "PUBLISHER MODEL" in text
+    )
 
 
 def build_live_connect_config(settings: Settings) -> types.LiveConnectConfig:
@@ -69,7 +100,11 @@ def build_live_connect_config(settings: Settings) -> types.LiveConnectConfig:
 
 def ordered_live_models(settings: Settings) -> list[str]:
     """Return deduplicated primary + fallback Gemini Live model list."""
-    candidates = [settings.gemini_live_primary_model, *settings.fallback_models_list]
+    candidates = [
+        settings.gemini_live_primary_model,
+        *settings.fallback_models_list,
+        *VERTEX_LIVE_FALLBACK_MODELS,
+    ]
     seen: set[str] = set()
     ordered: list[str] = []
     for model in candidates:
@@ -84,22 +119,31 @@ def ordered_live_models(settings: Settings) -> list[str]:
 async def connect_live_session_with_fallback(
     settings: Settings,
     *,
-    client_factory: Callable[[str], Any] | None = None,
+    client_factory: Callable[[str, str], Any] | None = None,
 ) -> AsyncIterator[tuple[Any, str]]:
     """
-    Open a Gemini Live bidirectional session using the configured fallback model ladder.
-    Never logs or leaks GEMINI_API_KEY.
+    Open a Vertex AI Gemini Live bidirectional session using the configured fallback ladder.
+    Authenticates via Application Default Credentials (never logs tokens or credentials).
     """
-    api_key = settings.gemini_api_key.strip()
-    if not api_key:
+    project = settings.google_cloud_project.strip()
+    location = settings.google_cloud_location.strip()
+    if not project or not location:
         raise DomainError(
             status_code=503,
-            error_code="GEMINI_KEY_MISSING",
-            message="Gemini Live API key is not configured on the server.",
+            error_code="VERTEX_CONFIG_MISSING",
+            message="Vertex AI project and location are not configured on the server.",
             retryable=False,
         )
 
-    client = client_factory(api_key) if client_factory else genai.Client(api_key=api_key)
+    client = (
+        client_factory(project, location)
+        if client_factory
+        else genai.Client(
+            vertexai=True,
+            project=project,
+            location=location,
+        )
+    )
     config = build_live_connect_config(settings)
     models = ordered_live_models(settings)
     last_error: Exception | None = None
@@ -107,25 +151,52 @@ async def connect_live_session_with_fallback(
     for model_name in models:
         try:
             async with client.aio.live.connect(model=model_name, config=config) as session:
-                logger.info("Gemini Live session established using model=%s", model_name)
+                logger.info(
+                    "Vertex AI Gemini Live session established project=%s location=%s model=%s",
+                    project,
+                    location,
+                    model_name,
+                )
                 yield session, model_name
                 return
         except Exception as exc:
+            if _is_credentials_error(exc):
+                logger.error(
+                    "Vertex AI credentials unavailable project=%s location=%s "
+                    "model=%s type=%s detail=%s",
+                    project,
+                    location,
+                    model_name,
+                    type(exc).__name__,
+                    _safe_error_log_detail(exc),
+                )
+                raise DomainError(
+                    status_code=503,
+                    error_code="VERTEX_CREDENTIALS_MISSING",
+                    message=(
+                        "Google Cloud Application Default Credentials are not configured "
+                        "on the server."
+                    ),
+                    retryable=False,
+                ) from exc
             if not is_recoverable_genai_error(exc):
                 logger.error(
-                    "Non-recoverable Gemini Live error on model=%s type=%s code=%s detail=%s",
+                    "Non-recoverable Vertex AI Live error project=%s location=%s "
+                    "model=%s type=%s code=%s detail=%s",
+                    project,
+                    location,
                     model_name,
                     type(exc).__name__,
                     getattr(exc, "code", None),
                     _safe_error_log_detail(exc),
                 )
-                if _is_billing_or_credit_error(exc):
+                if _is_permission_or_billing_error(exc):
                     raise DomainError(
                         status_code=503,
-                        error_code="AI_BILLING_REQUIRED",
+                        error_code="VERTEX_ACCESS_DENIED",
                         message=(
-                            "Gemini API credits/billing limit reached on the configured project. "
-                            "Check billing in Google AI Studio and retry."
+                            "Vertex AI access or billing check failed on the configured "
+                            "Google Cloud project. Verify API enablement, IAM, and billing."
                         ),
                         retryable=False,
                     ) from exc
@@ -137,7 +208,10 @@ async def connect_live_session_with_fallback(
                 ) from exc
             last_error = exc
             logger.warning(
-                "Recoverable Gemini Live failure on model=%s (%s); trying next fallback",
+                "Recoverable Vertex AI Live failure project=%s location=%s "
+                "model=%s (%s); trying next fallback",
+                project,
+                location,
                 model_name,
                 type(exc).__name__,
             )

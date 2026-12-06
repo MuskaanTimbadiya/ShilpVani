@@ -25,7 +25,8 @@ def _settings(db_path: Path) -> Settings:
     return Settings(
         database_url=f"sqlite+aiosqlite:///{db_path}",
         owner_pin_hash=hash_owner_pin("4829", iterations=15_000),
-        gemini_api_key="test-key-not-real",
+        google_cloud_project="shilpvani",
+        google_cloud_location="global",
     )
 
 

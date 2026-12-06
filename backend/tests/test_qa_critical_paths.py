@@ -44,7 +44,8 @@ def _make_settings(db_path: Path, **overrides: Any) -> Settings:
     defaults: dict[str, Any] = {
         "database_url": f"sqlite+aiosqlite:///{db_path}",
         "owner_pin_hash": hash_owner_pin("4829", iterations=15_000),
-        "gemini_api_key": "qa-test-key",
+        "google_cloud_project": "shilpvani",
+        "google_cloud_location": "global",
     }
     defaults.update(overrides)
     return Settings(**defaults)
@@ -175,19 +176,21 @@ def test_malformed_json_invalid_inputs_and_sqli_like_search_safety(tmp_path: Pat
             assert r_pin.status_code == 422
 
 
-def test_ws_live_error_states_missing_key_bad_json_and_oversized_prompt(tmp_path: Path) -> None:
-    """Verify graceful WS error envelopes for missing API key, bad JSON, and >500 char prompts."""
-    settings = _make_settings(tmp_path / "qa_ws_errors.db", gemini_api_key="")
+def test_ws_live_error_states_missing_config_bad_json_and_oversized_prompt(
+    tmp_path: Path,
+) -> None:
+    """Verify graceful WS error envelopes for missing Vertex config, bad JSON, and long prompts."""
+    settings = _make_settings(tmp_path / "qa_ws_errors.db", google_cloud_project="")
     with TestClient(create_app(settings)) as client:
         token = client.post("/api/v1/auth/session", json={"role": "SALESPERSON"}).json()[
             "session_token"
         ]
         with client.websocket_connect(f"/ws/live?token={token}") as ws:
-            # Missing GEMINI_API_KEY -> ERROR(GEMINI_KEY_MISSING)
+            # Missing Vertex AI project/location -> ERROR(VERTEX_CONFIG_MISSING)
             ws.send_json({"type": "SESSION_START", "payload": {}})
             err1 = json.loads(ws.receive_text())
             assert err1["type"] == "ERROR"
-            assert err1["payload"]["error_code"] == "GEMINI_KEY_MISSING"
+            assert err1["payload"]["error_code"] == "VERTEX_CONFIG_MISSING"
 
             # Malformed WS text -> ERROR(MALFORMED_JSON) without closing socket
             ws.send_text("{broken")

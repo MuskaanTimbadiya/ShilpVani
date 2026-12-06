@@ -53,41 +53,86 @@ class _FakeAsyncLiveSession:
 
 
 async def test_gemini_live_fallback_ladder_handles_503_and_429() -> None:
-    """Verify primary 503/429 falls back cleanly to secondary Live model."""
+    """Verify primary 503/429 falls back cleanly to secondary Vertex Live model."""
     attempted_models: list[str] = []
+    seen_targets: list[tuple[str, str]] = []
 
     class _FakeClient:
-        def __init__(self, api_key: str) -> None:
-            self.api_key = api_key
+        def __init__(self, project: str, location: str) -> None:
+            seen_targets.append((project, location))
             self.aio = SimpleNamespace(live=SimpleNamespace(connect=self._connect))
 
         @asynccontextmanager
         async def _connect(self, *, model: str, config: Any):
             attempted_models.append(model)
-            if model == "gemini-live-2.5-flash-preview":
+            if model == "gemini-live-2.5-flash-native-audio":
                 raise RuntimeError("503 UNAVAILABLE")
             yield "FAKE_LIVE_SESSION"
 
     settings = Settings(
-        gemini_api_key="test-key-not-real",
-        gemini_live_primary_model="gemini-live-2.5-flash-preview",
-        gemini_live_fallback_models="gemini-2.0-flash-live",
+        google_cloud_project="shilpvani",
+        google_cloud_location="global",
+        gemini_live_primary_model="gemini-live-2.5-flash-native-audio",
+        gemini_live_fallback_models="gemini-live-2.5-flash-preview-native-audio-09-2025",
     )
     async with connect_live_session_with_fallback(
         settings,
-        client_factory=lambda key: _FakeClient(key),
+        client_factory=lambda project, location: _FakeClient(project, location),
     ) as (session, active_model):
         assert session == "FAKE_LIVE_SESSION"
-        assert active_model == "gemini-2.0-flash-live"
+        assert active_model == "gemini-live-2.5-flash-preview-native-audio-09-2025"
 
-    assert attempted_models == ["gemini-live-2.5-flash-preview", "gemini-2.0-flash-live"]
+    assert seen_targets == [("shilpvani", "global")]
+    assert attempted_models == [
+        "gemini-live-2.5-flash-native-audio",
+        "gemini-live-2.5-flash-preview-native-audio-09-2025",
+    ]
+
+
+async def test_gemini_live_fallback_handles_ws_1008_model_not_found() -> None:
+    """Verify Vertex WebSocket 1008 not-found errors fall back to gemini-live-2.5-flash."""
+    attempted_models: list[str] = []
+
+    class _1008FallbackClient:
+        def __init__(self, project: str, location: str) -> None:
+            self.aio = SimpleNamespace(live=SimpleNamespace(connect=self._connect))
+
+        @asynccontextmanager
+        async def _connect(self, *, model: str, config: Any):
+            attempted_models.append(model)
+            if model != "gemini-live-2.5-flash":
+                # Simulate RFC 6455 123-byte truncated WebSocket 1008 close reason.
+                raise RuntimeError(
+                    "1008 None. Publisher model "
+                    "`projects/shilpvani/locations/global/publishers/google/models/m` was not f"
+                )
+            yield "FAKE_GLOBAL_LIVE_SESSION"
+
+    settings = Settings(
+        google_cloud_project="shilpvani",
+        google_cloud_location="global",
+        gemini_live_primary_model="gemini-live-2.5-flash-preview",
+        gemini_live_fallback_models="gemini-live-2.5-flash-native-audio",
+    )
+    async with connect_live_session_with_fallback(
+        settings,
+        client_factory=lambda project, location: _1008FallbackClient(project, location),
+    ) as (session, active_model):
+        assert session == "FAKE_GLOBAL_LIVE_SESSION"
+        assert active_model == "gemini-live-2.5-flash"
+
+    assert attempted_models == [
+        "gemini-live-2.5-flash-preview",
+        "gemini-live-2.5-flash-native-audio",
+        "gemini-live-2.5-flash",
+    ]
 
 
 async def test_gemini_live_raises_503_when_all_models_unavailable() -> None:
     """Verify AI_ENGINE_UNAVAILABLE DomainError when every model fails with recoverable status."""
 
     class _Always429Client:
-        def __init__(self, api_key: str) -> None:
+        def __init__(self, project: str, location: str) -> None:
             self.aio = SimpleNamespace(live=SimpleNamespace(connect=self._connect))
 
         @asynccontextmanager
@@ -95,42 +140,64 @@ async def test_gemini_live_raises_503_when_all_models_unavailable() -> None:
             raise RuntimeError("429 RESOURCE_EXHAUSTED")
             yield  # pragma: no cover
 
-    settings = Settings(gemini_api_key="test-key-not-real")
+    settings = Settings(google_cloud_project="shilpvani", google_cloud_location="global")
     with pytest.raises(DomainError) as exc_info:
         async with connect_live_session_with_fallback(
             settings,
-            client_factory=lambda key: _Always429Client(key),
+            client_factory=lambda project, location: _Always429Client(project, location),
         ):
             pass
     assert exc_info.value.status_code == 503
     assert exc_info.value.error_code == "AI_ENGINE_UNAVAILABLE"
 
 
-async def test_gemini_live_surfaces_billing_depletion_without_key_leak() -> None:
-    """Verify billing/credit 1011 errors map cleanly to AI_BILLING_REQUIRED."""
+async def test_gemini_live_surfaces_missing_vertex_adc_credentials() -> None:
+    """Verify missing Google Cloud ADC raises VERTEX_CREDENTIALS_MISSING safely."""
+    from google.auth.exceptions import DefaultCredentialsError
 
-    class _BillingDepletedClient:
-        def __init__(self, api_key: str) -> None:
+    class _MissingAdcClient:
+        def __init__(self, project: str, location: str) -> None:
             self.aio = SimpleNamespace(live=SimpleNamespace(connect=self._connect))
 
         @asynccontextmanager
         async def _connect(self, *, model: str, config: Any):
-            raise RuntimeError(
-                "1011 None. Your prepayment credits are depleted. "
-                "Please go to AI Studio to manage billing."
-            )
+            raise DefaultCredentialsError("Your default credentials were not found.")
             yield  # pragma: no cover
 
-    settings = Settings(gemini_api_key="test-key-not-real")
+    settings = Settings(google_cloud_project="shilpvani", google_cloud_location="global")
     with pytest.raises(DomainError) as exc_info:
         async with connect_live_session_with_fallback(
             settings,
-            client_factory=lambda key: _BillingDepletedClient(key),
+            client_factory=lambda project, location: _MissingAdcClient(project, location),
         ):
             pass
     assert exc_info.value.status_code == 503
-    assert exc_info.value.error_code == "AI_BILLING_REQUIRED"
-    assert "Google AI Studio" in exc_info.value.message
+    assert exc_info.value.error_code == "VERTEX_CREDENTIALS_MISSING"
+    assert "Application Default Credentials" in exc_info.value.message
+
+
+async def test_gemini_live_surfaces_vertex_permission_denied() -> None:
+    """Verify 403/PERMISSION_DENIED errors map cleanly to VERTEX_ACCESS_DENIED."""
+
+    class _DeniedClient:
+        def __init__(self, project: str, location: str) -> None:
+            self.aio = SimpleNamespace(live=SimpleNamespace(connect=self._connect))
+
+        @asynccontextmanager
+        async def _connect(self, *, model: str, config: Any):
+            raise RuntimeError("403 PERMISSION_DENIED on aiplatform.googleapis.com")
+            yield  # pragma: no cover
+
+    settings = Settings(google_cloud_project="shilpvani", google_cloud_location="global")
+    with pytest.raises(DomainError) as exc_info:
+        async with connect_live_session_with_fallback(
+            settings,
+            client_factory=lambda project, location: _DeniedClient(project, location),
+        ):
+            pass
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.error_code == "VERTEX_ACCESS_DENIED"
+    assert "Vertex AI" in exc_info.value.message
 
 
 async def test_generate_content_fallback_ladder() -> None:
@@ -165,7 +232,8 @@ def test_ws_live_journey_a_barge_in_owner_approval_and_finalize(tmp_path: Path) 
     settings = Settings(
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'ws_journey_a.db'}",
         owner_pin_hash=hash_owner_pin("4829", iterations=15_000),
-        gemini_api_key="fake-gemini-key",
+        google_cloud_project="shilpvani",
+        google_cloud_location="global",
     )
     app = create_app(settings)
 
@@ -353,7 +421,8 @@ def test_ws_live_journey_b_karigar_stage_update(tmp_path: Path) -> None:
     """Verify voice update_karigar_stage transitions order sequentially and logs audit row."""
     settings = Settings(
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'ws_journey_b.db'}",
-        gemini_api_key="fake-gemini-key",
+        google_cloud_project="shilpvani",
+        google_cloud_location="global",
     )
     app = create_app(settings)
 
