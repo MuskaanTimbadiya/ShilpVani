@@ -14,6 +14,7 @@ import { StageAuditDrawer } from "./components/StageAuditDrawer";
 import { TranscriptStream } from "./components/TranscriptStream";
 import {
   createOperationalSession,
+  fetchCurrentSession,
   fetchHealth,
   fetchInventory,
   fetchOrderLogs,
@@ -222,6 +223,13 @@ function ShilpVaniConsole({
     if (!state.session) {
       return;
     }
+    wsRef.current?.disconnect();
+    wsRef.current = null;
+    void micRef.current?.stop();
+    micRef.current = null;
+    void playerRef.current?.close();
+    playerRef.current = null;
+
     dispatch({ type: "SET_VOICE_ERROR", message: null });
     dispatch({ type: "SET_VOICE_STATUS", status: "CONNECTING", reconnectAttempt: 0 });
 
@@ -237,7 +245,33 @@ function ShilpVaniConsole({
     const mic = new MicCapture();
     micRef.current = mic;
 
+    const ensureSessionActive = async (): Promise<boolean> => {
+      try {
+        await fetchCurrentSession();
+        return true;
+      } catch {
+        try {
+          const refreshed = await createOperationalSession({
+            role: state.session?.role ?? "SALESPERSON",
+            mode: state.session?.mode ?? "SHOWROOM",
+          });
+          dispatch({ type: "SESSION_UPDATED", session: refreshed });
+          return true;
+        } catch (err: unknown) {
+          dispatch({
+            type: "SET_VOICE_ERROR",
+            message:
+              err instanceof Error
+                ? err.message
+                : "Session expired and could not be renewed. Please refresh.",
+          });
+          return false;
+        }
+      }
+    };
+
     const ws = new LiveWsClient({
+      onEnsureSession: ensureSessionActive,
       onOpen: () => {
         ws.sendEvent("SESSION_START", {
           mode: state.session?.mode ?? "SHOWROOM",

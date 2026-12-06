@@ -77,19 +77,22 @@ describe("Phase 6 & 7 Operational Console & Audio Pipeline", () => {
       close: ReturnType<typeof vi.fn>;
     }> = [];
 
-    const FakeWebSocket = vi.fn(function () {
-      const sock = {
-        onopen: null,
-        onclose: null,
-        onmessage: null,
-        readyState: 1,
-        binaryType: "arraybuffer",
-        send: vi.fn(),
-        close: vi.fn(),
-      };
-      instances.push(sock);
-      return sock;
-    });
+    const FakeWebSocket = Object.assign(
+      vi.fn(function () {
+        const sock = {
+          onopen: null,
+          onclose: null,
+          onmessage: null,
+          readyState: 1,
+          binaryType: "arraybuffer",
+          send: vi.fn(),
+          close: vi.fn(),
+        };
+        instances.push(sock);
+        return sock;
+      }),
+      { OPEN: 1 }
+    );
     vi.stubGlobal("WebSocket", FakeWebSocket);
 
     const onReconnecting = vi.fn();
@@ -126,6 +129,74 @@ describe("Phase 6 & 7 Operational Console & Audio Pipeline", () => {
     // Exhausted retries
     instances[3].onclose?.({ code: 1006 });
     expect(onDisconnected).toHaveBeenCalledWith(true);
+  });
+
+  it("sends periodic PING heartbeats while connected and renews session on 1006/4401 drop", async () => {
+    vi.useFakeTimers();
+    const instances: Array<{
+      onopen: (() => void) | null;
+      onclose: ((evt: { code: number }) => void) | null;
+      onmessage: ((evt: { data: string | ArrayBuffer }) => void) | null;
+      readyState: number;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    const FakeWebSocket = Object.assign(
+      vi.fn(function () {
+        const sock = {
+          onopen: null,
+          onclose: null,
+          onmessage: null,
+          readyState: 1,
+          binaryType: "arraybuffer",
+          send: vi.fn(),
+          close: vi.fn(),
+        };
+        instances.push(sock);
+        return sock;
+      }),
+      { OPEN: 1 }
+    );
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+
+    const onOpen = vi.fn();
+    const onReconnecting = vi.fn();
+    const onDisconnected = vi.fn();
+    const onEnsureSession = vi.fn().mockResolvedValue(true);
+
+    const client = new LiveWsClient({
+      onOpen,
+      onServerEvent: vi.fn(),
+      onAudioData: vi.fn(),
+      onReconnecting,
+      onDisconnected,
+      onEnsureSession,
+    });
+
+    client.connect();
+    expect(instances).toHaveLength(1);
+
+    // Handshake rejection (e.g. stale token across Cloud Run restart -> browser reports 1006)
+    instances[0].onclose?.({ code: 1006 });
+    expect(onReconnecting).toHaveBeenCalledWith(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onEnsureSession).toHaveBeenCalledTimes(1);
+    expect(instances).toHaveLength(2);
+
+    // Once reconnected socket opens, periodic PING keepalive runs every 20s
+    instances[1].onopen?.();
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(20000);
+    expect(instances[1].send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(instances[1].send.mock.calls[0][0] as string).type).toBe("PING");
+
+    // Stale first socket closing must not disrupt active socket
+    instances[0].onclose?.({ code: 1006 });
+    expect(onDisconnected).not.toHaveBeenCalled();
+
+    client.disconnect();
+    expect(instances[1].close).toHaveBeenCalledTimes(1);
   });
 
   it("syncs QUOTE_UPDATED, STAGE_UPDATED, and AUDIO_INTERRUPTED in consoleReducer", () => {

@@ -109,16 +109,23 @@ def test_85db_grinder_sub_second_hinglish_marwari_benchmark(tmp_path: Path) -> N
 
         class _BenchLiveSession:
             def __init__(self, text: str, slots: Any) -> None:
+                import asyncio
+
                 self._text = text
                 self._slots = slots
+                self._audio_received = asyncio.Event()
 
             async def send_realtime_input(self, **kwargs: Any) -> None:
                 _ = kwargs
+                self._audio_received.set()
 
             async def send_tool_response(self, *, function_responses: list[Any]) -> None:
                 _ = function_responses
 
             async def receive(self):
+                import asyncio
+
+                await self._audio_received.wait()
                 yield SimpleNamespace(
                     server_content=SimpleNamespace(
                         interrupted=False,
@@ -149,8 +156,6 @@ def test_85db_grinder_sub_second_hinglish_marwari_benchmark(tmp_path: Path) -> N
                         ]
                     ),
                 )
-                import asyncio
-
                 while True:
                     await asyncio.sleep(0.05)
 

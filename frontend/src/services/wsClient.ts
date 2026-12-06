@@ -1,4 +1,4 @@
-/** Multiplexed WebSocket transport for /ws/live with 3-retry exponential backoff. */
+/** Multiplexed WebSocket transport for /ws/live with keepalive ping and 3-retry exponential backoff. */
 
 import type { WsEnvelope } from "../types/contracts";
 import { getSessionToken } from "./apiClient";
@@ -9,9 +9,11 @@ export interface WsClientHandlers {
   onAudioData: (buffer: ArrayBuffer) => void;
   onReconnecting: (attempt: number) => void;
   onDisconnected: (exhaustedRetries: boolean) => void;
+  onEnsureSession?: () => Promise<boolean>;
 }
 
 const BACKOFF_MS = [1000, 2000, 4000] as const;
+const HEARTBEAT_INTERVAL_MS = 20000;
 
 export function buildWsLiveUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -24,30 +26,71 @@ export class LiveWsClient {
   private ws: WebSocket | null = null;
   private handlers: WsClientHandlers;
   private manualClose = false;
+  private hasOpened = false;
   private retryAttempt = 0;
   private retryTimer: number | null = null;
+  private pingTimer: number | null = null;
+  private generation = 0;
 
   constructor(handlers: WsClientHandlers) {
     this.handlers = handlers;
   }
 
   connect(): void {
+    this.generation += 1;
     this.manualClose = false;
+    this.hasOpened = false;
+    this.retryAttempt = 0;
     this.clearRetryTimer();
+    this.clearPingTimer();
+    this.closeActiveSocket(1000, "Replacing voice connection");
     this.openSocket();
   }
 
+  private closeActiveSocket(code: number, reason: string): void {
+    const existing = this.ws;
+    this.ws = null;
+    if (existing) {
+      try {
+        existing.close(code, reason);
+      } catch {
+        // Ignore close errors on already-closing sockets.
+      }
+    }
+  }
+
+  private startHeartbeat(socket: WebSocket): void {
+    this.clearPingTimer();
+    this.pingTimer = window.setInterval(() => {
+      if (this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
+        this.clearPingTimer();
+        return;
+      }
+      this.sendEvent("PING", { client_ts: new Date().toISOString() });
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
   private openSocket(): void {
+    const activeGen = this.generation;
+    this.hasOpened = false;
     const socket = new WebSocket(buildWsLiveUrl());
     socket.binaryType = "arraybuffer";
     this.ws = socket;
 
     socket.onopen = () => {
+      if (this.ws !== socket || this.manualClose || activeGen !== this.generation) {
+        return;
+      }
+      this.hasOpened = true;
       this.retryAttempt = 0;
+      this.startHeartbeat(socket);
       this.handlers.onOpen();
     };
 
     socket.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
+      if (this.ws !== socket || activeGen !== this.generation) {
+        return;
+      }
       if (event.data instanceof ArrayBuffer) {
         this.handlers.onAudioData(event.data);
         return;
@@ -65,8 +108,13 @@ export class LiveWsClient {
     };
 
     socket.onclose = (event: CloseEvent) => {
+      if (this.ws !== socket || activeGen !== this.generation) {
+        return;
+      }
       this.ws = null;
-      if (this.manualClose || event.code === 4401) {
+      this.clearPingTimer();
+      const authRejected = event.code === 4401;
+      if (this.manualClose || (authRejected && !this.handlers.onEnsureSession)) {
         this.handlers.onDisconnected(false);
         return;
       }
@@ -75,6 +123,22 @@ export class LiveWsClient {
         this.retryAttempt += 1;
         this.handlers.onReconnecting(this.retryAttempt);
         this.retryTimer = window.setTimeout(() => {
+          if (this.manualClose || activeGen !== this.generation) {
+            return;
+          }
+          if (this.handlers.onEnsureSession && (authRejected || !this.hasOpened)) {
+            void this.handlers.onEnsureSession().then((ok) => {
+              if (this.manualClose || activeGen !== this.generation) {
+                return;
+              }
+              if (!ok) {
+                this.handlers.onDisconnected(true);
+                return;
+              }
+              this.openSocket();
+            });
+            return;
+          }
           this.openSocket();
         }, delay);
       } else {
@@ -104,12 +168,13 @@ export class LiveWsClient {
   }
 
   disconnect(): void {
+    this.generation += 1;
     this.manualClose = true;
     this.clearRetryTimer();
+    this.clearPingTimer();
     if (this.ws) {
       this.sendEvent("SESSION_STOP", {});
-      this.ws.close(1000, "User stopped session");
-      this.ws = null;
+      this.closeActiveSocket(1000, "User stopped session");
     }
   }
 
@@ -117,6 +182,13 @@ export class LiveWsClient {
     if (this.retryTimer !== null) {
       window.clearTimeout(this.retryTimer);
       this.retryTimer = null;
+    }
+  }
+
+  private clearPingTimer(): void {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
     }
   }
 }
