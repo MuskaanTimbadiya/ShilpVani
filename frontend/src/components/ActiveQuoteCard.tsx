@@ -223,7 +223,7 @@ export function ActiveQuoteCard({
 
       <div className="mt-4 flex items-end justify-between border-t border-border-subtle pt-3">
         <div>
-          <div className="flex items-center gap-2 text-xs text-ink-secondary">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
             <span>
               Base:{" "}
               <span className="tabular-nums-mono text-ink-primary">
@@ -238,6 +238,16 @@ export function ActiveQuoteCard({
             >
               {quote.discount_pct.toFixed(1)}% off
             </span>
+            {quote.is_custom_pricing ? (
+              <span className="rounded-badge border border-status-warning/40 bg-[var(--status-warning-tint)] px-2 py-0.5 text-[10px] font-bold text-status-warning">
+                Custom Price (Owner Gate)
+              </span>
+            ) : null}
+            {quote.payment_terms === "CREDIT_UDHAAR" || (quote.credit_days ?? 0) > 0 ? (
+              <span className="rounded-badge border border-status-warning/40 bg-[var(--status-warning-tint)] px-2 py-0.5 text-[10px] font-bold text-status-warning">
+                Udhaar • Net {quote.credit_days || 30}d (Owner Gate)
+              </span>
+            ) : null}
           </div>
           <p className="tabular-nums-mono mt-1 text-[32px] font-bold leading-[38px] tracking-[-0.02em] text-ink-primary">
             {formatInr(quote.quoted_amount)}

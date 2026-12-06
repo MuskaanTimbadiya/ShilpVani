@@ -569,4 +569,63 @@ describe("Phase 6 & 7 Operational Console & Audio Pipeline", () => {
     );
     expect(screen.getByRole("alert")).toHaveTextContent("Unable to load carving stage history.");
   });
+
+  it("displays custom pricing and credit/udhaar owner gate badges in Quote Card and Approval Modal", () => {
+    const customQuote: ActiveQuoteState = {
+      draft_id: "DRF-99",
+      order_id: null,
+      slab_id: "SLB-MAK-003",
+      deity_name: "Radha-Krishna",
+      size_inches: 30,
+      marble_type: "Makrana Dungri",
+      base_amount: 85000,
+      discount_pct: 0,
+      quoted_amount: 72000,
+      is_custom_pricing: true,
+      payment_terms: "CREDIT_UDHAAR",
+      credit_days: 30,
+      approval_reasons: ["CUSTOM_PRICING", "CREDIT_UDHAAR"],
+      approval_status: "PENDING_OWNER",
+      customer_name: "Kishan Singh",
+      customer_phone: "+919829055551",
+      receipt_status: "NOT_SENT",
+    };
+
+    render(
+      <ActiveQuoteCard
+        quote={customQuote}
+        maxAutoDiscountPct={5}
+        role="SALESPERSON"
+        pulseTick={0}
+        onCustomerUpdated={vi.fn()}
+        onReceiptUpdated={vi.fn()}
+      />
+    );
+    expect(screen.getByText("Custom Price (Owner Gate)")).toBeInTheDocument();
+    expect(screen.getByText("Udhaar • Net 30d (Owner Gate)")).toBeInTheDocument();
+
+    const gate: ApprovalGateState = {
+      draft_id: "DRF-99",
+      deity_name: "Radha-Krishna",
+      size_inches: 30,
+      marble_type: "Makrana Dungri",
+      requested_discount_pct: 0,
+      max_auto_discount_pct: 5,
+      margin_impact_inr: 8750,
+      quoted_amount: 72000,
+      is_custom_pricing: true,
+      payment_terms: "CREDIT_UDHAAR",
+      credit_days: 30,
+      approval_reasons: ["CUSTOM_PRICING", "CREDIT_UDHAAR"],
+      timeout_seconds: 30,
+      quote_hash: "customhash99",
+      opened_at_ms: Date.now(),
+    };
+    render(<OwnerApprovalModal gate={gate} role="SHOP_OWNER" onResolved={vi.fn()} />);
+    expect(
+      screen.getByText("Owner Approval Required — Custom Pricing / Credit")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Custom Rate Override")).toBeInTheDocument();
+    expect(screen.getByText("Credit / Udhaar (30 Days)")).toBeInTheDocument();
+  });
 });

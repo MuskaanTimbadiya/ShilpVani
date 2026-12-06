@@ -24,6 +24,14 @@ export type ReceiptStatus =
   | "DELIVERY_FAILED";
 
 export type ApprovalDecision = "APPROVE" | "REJECT";
+export type PaymentTerms = "ADVANCE_ONLY" | "PARTIAL_ADVANCE" | "CREDIT_UDHAAR";
+
+export interface AcousticTelemetry {
+  snrDb: number;
+  noiseFloorDbfs: number;
+  suppressionDb: number;
+  speechActive: boolean;
+}
 export type ToolRunStatus = "RUNNING" | "COMPLETED" | "BLOCKED" | "FAILED";
 export type VoiceConnectionState =
   | "IDLE"
@@ -93,6 +101,10 @@ export interface MoortiOrder {
   marble_type: string;
   quoted_amount: number;
   discount_pct: number;
+  is_custom_pricing?: boolean;
+  payment_terms?: PaymentTerms;
+  credit_days?: number;
+  approval_reasons?: string[];
   approval_status: ApprovalStatus;
   current_stage: CarvingStage;
   assigned_karigar: string;
@@ -158,6 +170,10 @@ export interface ActiveQuoteState {
   base_amount: number;
   discount_pct: number;
   quoted_amount: number;
+  is_custom_pricing?: boolean;
+  payment_terms?: PaymentTerms;
+  credit_days?: number;
+  approval_reasons?: string[];
   approval_status: ApprovalStatus;
   customer_name: string | null;
   customer_phone: string | null;
@@ -175,6 +191,10 @@ export interface ApprovalGateState {
   max_auto_discount_pct: number;
   margin_impact_inr: number;
   quoted_amount: number;
+  is_custom_pricing?: boolean;
+  payment_terms?: PaymentTerms;
+  credit_days?: number;
+  approval_reasons?: string[];
   timeout_seconds: number;
   quote_hash?: string | null;
   reason?: string;

@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import re
+import time
 import uuid
 from contextlib import AbstractAsyncContextManager
 from typing import Any
@@ -34,6 +35,10 @@ from backend.app.domain.models import (
 )
 from backend.app.domain.policy import PolicyService
 from backend.app.domain.rate_limit import SlidingWindowRateLimiter
+from backend.app.domain.workshop_nlp import (
+    apply_grinder_85db_dsp_and_vad,
+    resolve_mid_sentence_corrections,
+)
 from backend.app.services.session_manager import SessionManager, SessionPolicyState
 
 logger = logging.getLogger(__name__)
@@ -52,11 +57,13 @@ WS_PAYLOAD_MODELS: dict[WsClientEventType, type[StrictRequestModel]] = {
 }
 
 APPROVAL_PHRASE_RE = re.compile(
-    r"\b(approve|approved|haan|ha|kar\s*do|kardo|manzoor|theek\s*hai|yes|ok)\b",
+    r"\b(approve|approved|haan|ha|kar\s*do|kardo|manzoor|manjoor|bhalay|pakka|"
+    r"theek\s*hai|credit\s*(?:de\s*do|ok|pass)|udhaar\s*(?:de\s*do|ok|pass)|"
+    r"custom\s*(?:rate|price)\s*(?:ok|theek|approve)|yes|ok)\b",
     re.IGNORECASE,
 )
 REJECTION_PHRASE_RE = re.compile(
-    r"\b(reject|rejected|nahi|mana|cancel|mat\s*karo|no)\b",
+    r"\b(reject|rejected|nahi|nahin|konya|kona|mana|cancel|mat\s*karo|rehne\s*do|no)\b",
     re.IGNORECASE,
 )
 
@@ -212,6 +219,19 @@ async def live_voice_relay(websocket: WebSocket) -> None:
     live_ctx: AbstractAsyncContextManager[tuple[Any, str]] | None = None
     live_session: Any = None
     downlink_task: asyncio.Task[None] | None = None
+    last_turn_start_perf: float | None = None
+    audio_chunk_counter = 0
+
+    async def emit_with_latency(event_type: str, payload: dict[str, Any]) -> None:
+        enriched = dict(payload)
+        if (
+            last_turn_start_perf is not None
+            and "latency_ms" not in enriched
+            and event_type
+            in {"TRANSCRIPT_FINAL", "QUOTE_UPDATED", "APPROVAL_REQUIRED", "APPROVAL_RESOLVED"}
+        ):
+            enriched["latency_ms"] = round((time.perf_counter() - last_turn_start_perf) * 1000.0, 1)
+        await emit(event_type, enriched)
 
     async def stop_live_session() -> None:
         nonlocal live_ctx, live_session, downlink_task
@@ -228,6 +248,7 @@ async def live_voice_relay(websocket: WebSocket) -> None:
         live_session = None
 
     async def run_downlink_pump(active_live: Any) -> None:
+        nonlocal last_turn_start_perf
         current_turn_id = f"TRN-{uuid.uuid4().hex[:8]}"
         turn_interrupted = False
 
@@ -246,20 +267,27 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     if in_tx and getattr(in_tx, "text", None):
                         text_val = str(in_tx.text)
                         is_final = bool(getattr(in_tx, "finished", False))
-                        await emit(
+                        parsed_corr = (
+                            resolve_mid_sentence_corrections(text_val) if is_final else None
+                        )
+                        payload_tx: dict[str, Any] = {
+                            "speaker": "USER",
+                            "text": text_val,
+                            "turn_id": current_turn_id,
+                            "interrupted": False,
+                        }
+                        if parsed_corr and parsed_corr.corrected_from_clauses:
+                            payload_tx["correction_detected"] = True
+                            payload_tx["active_clause"] = parsed_corr.active_clause
+                        await emit_with_latency(
                             "TRANSCRIPT_FINAL" if is_final else "TRANSCRIPT_PARTIAL",
-                            {
-                                "speaker": "USER",
-                                "text": text_val,
-                                "turn_id": current_turn_id,
-                                "interrupted": False,
-                            },
+                            payload_tx,
                         )
                         await _maybe_resolve_spoken_approval(
                             transcript_text=text_val,
                             session=session,
                             tool_router=tool_router,
-                            emit=emit,
+                            emit=emit_with_latency,
                         )
 
                     out_tx = getattr(server_content, "output_transcription", None)
@@ -296,6 +324,7 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     if getattr(server_content, "turn_complete", False):
                         current_turn_id = f"TRN-{uuid.uuid4().hex[:8]}"
                         turn_interrupted = False
+                        last_turn_start_perf = None
 
                 tool_call = getattr(message, "tool_call", None)
                 if tool_call and getattr(tool_call, "function_calls", None):
@@ -308,7 +337,7 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                             name=fn_name,
                             args=fn_args,
                             session=session,
-                            emit=emit,
+                            emit=emit_with_latency,
                         )
                         responses.append(
                             types.FunctionResponse(
@@ -350,10 +379,16 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     )
                     continue
                 if live_session is not None:
+                    filtered_audio, acoustic_metrics = apply_grinder_85db_dsp_and_vad(audio_bytes)
+                    audio_chunk_counter += 1
+                    if acoustic_metrics["speech_active"] and last_turn_start_perf is None:
+                        last_turn_start_perf = time.perf_counter()
+                    if audio_chunk_counter % 15 == 0:
+                        await emit("ACOUSTIC_TELEMETRY", acoustic_metrics)
                     try:
                         await live_session.send_realtime_input(
                             audio=types.Blob(
-                                data=audio_bytes,
+                                data=filtered_audio,
                                 mime_type="audio/pcm;rate=16000",
                             )
                         )
@@ -540,6 +575,7 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     )
                     continue
                 try:
+                    last_turn_start_perf = time.perf_counter()
                     await live_session.send_realtime_input(text=validated_payload.text)
                 except Exception:
                     logger.exception(

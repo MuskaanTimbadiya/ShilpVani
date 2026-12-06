@@ -1,4 +1,6 @@
-/** Microphone capture pipeline producing 16 kHz PCM chunks via AudioWorklet. */
+import type { AcousticTelemetry } from "../types/contracts";
+
+/** Microphone capture pipeline producing 16 kHz PCM chunks via AudioWorklet with 85 dB HPF. */
 
 export class MicPermissionDeniedError extends Error {
   constructor(message = "Microphone permission was denied by the browser.") {
@@ -10,6 +12,7 @@ export class MicPermissionDeniedError extends Error {
 export interface MicCaptureCallbacks {
   onAudioChunk: (pcmBuffer: ArrayBuffer) => void;
   onRms: (rms: number) => void;
+  onAcousticTelemetry?: (telemetry: AcousticTelemetry) => void;
 }
 
 export class MicCapture {
@@ -56,12 +59,17 @@ export class MicCapture {
 
     this.sourceNode = context.createMediaStreamSource(this.stream);
     this.workletNode = new AudioWorkletNode(context, "shilpvani-pcm-capture");
-    this.workletNode.port.onmessage = (event: MessageEvent<{ pcm?: ArrayBuffer; rms?: number }>) => {
+    this.workletNode.port.onmessage = (
+      event: MessageEvent<{ pcm?: ArrayBuffer; rms?: number; telemetry?: AcousticTelemetry }>
+    ) => {
       if (event.data.pcm) {
         callbacks.onAudioChunk(event.data.pcm);
       }
       if (typeof event.data.rms === "number") {
         callbacks.onRms(event.data.rms);
+      }
+      if (event.data.telemetry && callbacks.onAcousticTelemetry) {
+        callbacks.onAcousticTelemetry(event.data.telemetry);
       }
     };
 

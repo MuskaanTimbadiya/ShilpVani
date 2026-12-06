@@ -1,6 +1,7 @@
 """SQLite async repository implementing DATABASE.md schema, migrations, and atomic writes."""
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from backend.app.domain.models import (
     DomainError,
     MarbleSlab,
     MoortiOrder,
+    PaymentTerms,
     ReceiptStatus,
     SlabStatus,
     sanitize_payload,
@@ -358,6 +360,40 @@ class SQLiteRepository:
 
             # Ensure DPDP deletion audit table exists even on pre-seeded v1 databases.
             await conn.execute(SCHEMA_V1_STATEMENTS[-1])
+
+            # Ensure custom-pricing & credit/udhaar columns exist without bumping user_version.
+            async with conn.execute("PRAGMA table_info(moorti_orders);") as cur:
+                existing_cols = {str(col["name"]) for col in await cur.fetchall()}
+
+            additive_cols = (
+                ("is_custom_pricing", "INTEGER NOT NULL DEFAULT 0"),
+                ("payment_terms", "TEXT NOT NULL DEFAULT 'ADVANCE_ONLY'"),
+                ("credit_days", "INTEGER NOT NULL DEFAULT 0"),
+                ("approval_reasons", "TEXT NOT NULL DEFAULT '[]'"),
+            )
+            for col_name, col_def in additive_cols:
+                if col_name not in existing_cols:
+                    await conn.execute(
+                        f"ALTER TABLE moorti_orders ADD COLUMN {col_name} {col_def};"
+                    )
+
+            await conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_orders_enforce_policy_insert
+                BEFORE INSERT ON moorti_orders
+                WHEN (
+                    NEW.is_custom_pricing = 1
+                    OR NEW.payment_terms = 'CREDIT_UDHAAR'
+                    OR NEW.credit_days > 0
+                ) AND NEW.approval_status = 'AUTO_APPROVED'
+                BEGIN
+                    SELECT RAISE(
+                        ABORT,
+                        'Custom pricing and credit/udhaar require Shop Owner approval'
+                    );
+                END;
+                """
+            )
             await conn.commit()
 
     async def record_data_deletion_request(
@@ -458,6 +494,14 @@ class SQLiteRepository:
 
     @staticmethod
     def _row_to_order(row: aiosqlite.Row) -> MoortiOrder:
+        row_keys = set(row.keys())
+        raw_reasons = row["approval_reasons"] if "approval_reasons" in row_keys else "[]"
+        try:
+            parsed_reasons = json.loads(str(raw_reasons or "[]"))
+            if not isinstance(parsed_reasons, list):
+                parsed_reasons = []
+        except ValueError:
+            parsed_reasons = []
         return MoortiOrder(
             order_id=str(row["order_id"]),
             slab_id=str(row["slab_id"]) if row["slab_id"] is not None else None,
@@ -468,6 +512,20 @@ class SQLiteRepository:
             marble_type=str(row["marble_type"]),
             quoted_amount=float(row["quoted_amount"]),
             discount_pct=float(row["discount_pct"]),
+            is_custom_pricing=(
+                bool(row["is_custom_pricing"]) if "is_custom_pricing" in row_keys else False
+            ),
+            payment_terms=(
+                PaymentTerms(str(row["payment_terms"]))
+                if "payment_terms" in row_keys and row["payment_terms"]
+                else PaymentTerms.ADVANCE_ONLY
+            ),
+            credit_days=(
+                int(row["credit_days"])
+                if "credit_days" in row_keys and row["credit_days"] is not None
+                else 0
+            ),
+            approval_reasons=[str(r) for r in parsed_reasons],
             approval_status=ApprovalStatus(str(row["approval_status"])),
             current_stage=CarvingStage(str(row["current_stage"])),
             assigned_karigar=str(row["assigned_karigar"]),
@@ -651,6 +709,7 @@ class SQLiteRepository:
             f"""
             SELECT order_id, slab_id, customer_name, customer_phone, deity_name,
                    size_inches, marble_type, quoted_amount, discount_pct,
+                   is_custom_pricing, payment_terms, credit_days, approval_reasons,
                    approval_status, current_stage, assigned_karigar,
                    receipt_status, updated_at
             FROM moorti_orders
@@ -669,6 +728,7 @@ class SQLiteRepository:
             """
             SELECT order_id, slab_id, customer_name, customer_phone, deity_name,
                    size_inches, marble_type, quoted_amount, discount_pct,
+                   is_custom_pricing, payment_terms, credit_days, approval_reasons,
                    approval_status, current_stage, assigned_karigar,
                    receipt_status, updated_at
             FROM moorti_orders
@@ -749,9 +809,10 @@ class SQLiteRepository:
                     INSERT INTO moorti_orders (
                         order_id, slab_id, customer_name, customer_phone, deity_name,
                         size_inches, marble_type, quoted_amount, discount_pct,
+                        is_custom_pricing, payment_terms, credit_days, approval_reasons,
                         approval_status, current_stage, assigned_karigar,
                         receipt_status, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         clean_order["order_id"],
@@ -763,6 +824,10 @@ class SQLiteRepository:
                         clean_order["marble_type"],
                         clean_order["quoted_amount"],
                         clean_order["discount_pct"],
+                        1 if clean_order.get("is_custom_pricing") else 0,
+                        clean_order.get("payment_terms", PaymentTerms.ADVANCE_ONLY.value),
+                        int(clean_order.get("credit_days", 0) or 0),
+                        json.dumps(clean_order.get("approval_reasons", [])),
                         clean_order["approval_status"],
                         clean_order["current_stage"],
                         clean_order["assigned_karigar"],

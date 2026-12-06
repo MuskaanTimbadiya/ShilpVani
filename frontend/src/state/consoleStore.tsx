@@ -1,5 +1,6 @@
 import { createContext, useContext, useReducer, type Dispatch, type ReactNode } from "react";
 import type {
+  AcousticTelemetry,
   ActiveQuoteState,
   ApprovalGateState,
   ApprovalStatus,
@@ -9,6 +10,7 @@ import type {
   HealthResponse,
   MarbleSlab,
   MoortiOrder,
+  PaymentTerms,
   ReceiptStatus,
   SessionInfoResponse,
   ToolRunStatus,
@@ -37,6 +39,8 @@ export interface ConsoleState {
   audioActivity: AudioActivityState;
   micRms: number;
   aiRms: number;
+  lastLatencyMs: number | null;
+  acousticTelemetry: AcousticTelemetry | null;
   reconnectAttempt: number;
   voiceError: string | null;
 
@@ -72,6 +76,8 @@ export const initialConsoleState: ConsoleState = {
   audioActivity: "IDLE",
   micRms: 0,
   aiRms: 0,
+  lastLatencyMs: null,
+  acousticTelemetry: null,
   reconnectAttempt: 0,
   voiceError: null,
 
@@ -99,6 +105,7 @@ export type ConsoleAction =
   | { type: "SET_AUDIO_ACTIVITY"; activity: AudioActivityState }
   | { type: "SET_MIC_RMS"; rms: number }
   | { type: "SET_AI_RMS"; rms: number }
+  | { type: "SET_ACOUSTIC_TELEMETRY"; telemetry: AcousticTelemetry | null }
   | { type: "SET_VOICE_ERROR"; message: string | null }
   | { type: "OPEN_AUDIT_DRAWER"; order: MoortiOrder }
   | { type: "SET_AUDIT_LOGS"; logs: ArtisanStageLog[] }
@@ -239,6 +246,8 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
       return { ...state, micRms: action.rms };
     case "SET_AI_RMS":
       return { ...state, aiRms: action.rms };
+    case "SET_ACOUSTIC_TELEMETRY":
+      return { ...state, acousticTelemetry: action.telemetry };
     case "SET_VOICE_ERROR":
       return { ...state, voiceError: action.message };
     case "OPEN_AUDIT_DRAWER":
@@ -334,7 +343,21 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
       return { ...state, highlightedOrderId: null, highlightedSlabId: null };
     case "WS_EVENT": {
       const { type, payload, ts } = action.envelope;
+      const measuredLatency =
+        typeof payload.latency_ms === "number" && Number.isFinite(payload.latency_ms)
+          ? payload.latency_ms
+          : state.lastLatencyMs;
       switch (type) {
+        case "ACOUSTIC_TELEMETRY":
+          return {
+            ...state,
+            acousticTelemetry: {
+              snrDb: Number(payload.snr_db ?? 0),
+              noiseFloorDbfs: Number(payload.noise_floor_dbfs ?? -96),
+              suppressionDb: Number(payload.rumble_rejection_db ?? 0),
+              speechActive: Boolean(payload.speech_active),
+            },
+          };
         case "SESSION_READY":
           return {
             ...state,
@@ -353,6 +376,7 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
         case "TRANSCRIPT_FINAL":
           return {
             ...state,
+            lastLatencyMs: measuredLatency,
             transcript: upsertSpeechTurn(state.transcript, {
               speaker: (payload.speaker === "USER" ? "USER" : "ASSISTANT"),
               text: String(payload.text ?? ""),
@@ -386,6 +410,12 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
               base_amount: Number(payload.base_amount ?? 0),
               discount_pct: Number(payload.discount_pct ?? 0),
               quoted_amount: Number(payload.quoted_amount ?? 0),
+              is_custom_pricing: Boolean(payload.is_custom_pricing),
+              payment_terms: (payload.payment_terms as PaymentTerms) ?? "ADVANCE_ONLY",
+              credit_days: Number(payload.credit_days ?? 0),
+              approval_reasons: Array.isArray(payload.approval_reasons)
+                ? payload.approval_reasons.map(String)
+                : [],
               approval_status: (payload.approval_status as ApprovalStatus) ?? "AUTO_APPROVED",
               customer_name: payload.customer_name ? String(payload.customer_name) : null,
               customer_phone: payload.customer_phone ? String(payload.customer_phone) : null,
@@ -393,6 +423,7 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
               receipt_preview: state.activeQuote?.receipt_preview ?? null,
               receipt_error: null,
             },
+            lastLatencyMs: measuredLatency,
             highlightedSlabId: slabId,
             quotePulseTick: state.quotePulseTick + 1,
           };
@@ -400,6 +431,7 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
         case "APPROVAL_REQUIRED":
           return {
             ...state,
+            lastLatencyMs: measuredLatency,
             approvalGate: {
               draft_id: String(payload.draft_id ?? ""),
               deity_name: String(payload.deity_name ?? ""),
@@ -409,6 +441,12 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
               max_auto_discount_pct: Number(payload.max_auto_discount_pct ?? 5),
               margin_impact_inr: Number(payload.margin_impact_inr ?? 0),
               quoted_amount: Number(payload.quoted_amount ?? 0),
+              is_custom_pricing: Boolean(payload.is_custom_pricing),
+              payment_terms: (payload.payment_terms as PaymentTerms) ?? "ADVANCE_ONLY",
+              credit_days: Number(payload.credit_days ?? 0),
+              approval_reasons: Array.isArray(payload.approval_reasons)
+                ? payload.approval_reasons.map(String)
+                : [],
               timeout_seconds: Number(payload.timeout_seconds ?? 30),
               quote_hash: payload.quote_hash ? String(payload.quote_hash) : null,
               reason: payload.reason ? String(payload.reason) : undefined,
@@ -419,6 +457,7 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
           const resolvedStatus = (payload.approval_status as ApprovalStatus) ?? "PENDING_OWNER";
           return {
             ...state,
+            lastLatencyMs: measuredLatency,
             approvalGate: null,
             activeQuote: state.activeQuote
               ? { ...state.activeQuote, approval_status: resolvedStatus }

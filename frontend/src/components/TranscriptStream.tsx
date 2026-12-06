@@ -8,9 +8,9 @@ interface TranscriptStreamProps {
 }
 
 export const HINGLISH_SAMPLE_PROMPTS = [
-  "24-inch Makrana Albeta Radha-Krishna ka rate batao",
-  "Ganesha order ko polishing stage pe Ramu karigar ko assign karo",
-  "Makrana Dungri mein 30-inch ke kitne slabs available hain?",
+  "24-inch Albeta... nahi dhai foot Dungri Radha-Krishna pe custom rate ₹72,000 aur 30 din udhaar batao",
+  "Ganesha order ko ghisai stage pe Ramu karigar ko assign karo",
+  "Makrana Albeta mein dedh foot aur teen foot ke kitne slabs available hain?",
 ] as const;
 
 /** Real-time Hinglish conversation stream with 3 clickable empty-state prompts. */

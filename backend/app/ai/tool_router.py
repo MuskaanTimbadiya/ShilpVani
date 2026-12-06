@@ -18,6 +18,7 @@ from backend.app.domain.models import (
     DomainError,
     FinalizeOrderArgs,
     MoortiOrder,
+    PaymentTerms,
     ReceiptStatus,
     RequestOwnerApprovalArgs,
     UpdateKarigarStageArgs,
@@ -26,6 +27,7 @@ from backend.app.domain.models import (
 from backend.app.domain.policy import PolicyService
 from backend.app.domain.quoting import QuotingService
 from backend.app.domain.stages import WorkshopStageService
+from backend.app.domain.workshop_nlp import normalize_marble_grade
 from backend.app.repositories.base import DatabaseRepository
 from backend.app.services.session_manager import SessionManager, SessionPolicyState
 from backend.app.services.whatsapp import WhatsAppService
@@ -190,7 +192,7 @@ class ToolRouter:
         emit: EventEmitter,
     ) -> dict[str, Any]:
         validated: CheckSlabInventoryArgs = self._validate_args(CheckSlabInventoryArgs, args)
-        marble_type = validated.marble_type
+        marble_type = normalize_marble_grade(validated.marble_type)
         min_height = validated.min_height_inches
 
         exact, alternatives = await self._repo.find_matching_slabs(
@@ -223,10 +225,13 @@ class ToolRouter:
             CalculateMoortiQuoteArgs, args
         )
         deity_name = validated.deity_name
-        marble_type = validated.marble_type
+        marble_type = normalize_marble_grade(validated.marble_type)
         size_inches = validated.size_inches
         discount_pct = validated.discount_pct
         tier = validated.intricacy_tier
+        custom_quoted_amount = validated.custom_quoted_amount
+        payment_terms = validated.payment_terms
+        credit_days = validated.credit_days
 
         exact, _ = await self._repo.find_matching_slabs(
             marble_type=marble_type,
@@ -242,6 +247,9 @@ class ToolRouter:
             slab_id=matched_slab.slab_id if matched_slab else None,
             intricacy_tier=tier,
             discount_pct=discount_pct,
+            custom_quoted_amount=custom_quoted_amount,
+            payment_terms=payment_terms,
+            credit_days=credit_days,
         )
         session.set_draft(draft)
 
@@ -257,6 +265,10 @@ class ToolRouter:
                 "base_amount": draft.base_amount,
                 "discount_pct": draft.discount_pct,
                 "quoted_amount": draft.quoted_amount,
+                "is_custom_pricing": draft.is_custom_pricing,
+                "payment_terms": draft.payment_terms.value,
+                "credit_days": draft.credit_days,
+                "approval_reasons": draft.approval_reasons,
                 "approval_status": draft.approval_status.value,
                 "customer_name": draft.customer_name,
                 "customer_phone": draft.customer_phone,
@@ -268,13 +280,23 @@ class ToolRouter:
                 "tool_name": "calculate_moorti_quote",
                 "status": "COMPLETED",
                 "summary": f"Quoted {draft.deity_name} ({draft.size_inches:.0f}\") "
-                f"at {draft.discount_pct:.1f}% discount.",
+                f"at INR {draft.quoted_amount:,.0f}"
+                + (
+                    " [Custom/Credit Gate]"
+                    if draft.approval_reasons
+                    else f" ({draft.discount_pct:.1f}% off)"
+                ),
             },
         )
         return {
             "ok": True,
             **draft.model_dump(),
-            "requires_owner_approval": self._policy.requires_owner_approval(draft.discount_pct),
+            "requires_owner_approval": self._policy.requires_owner_approval(
+                draft.discount_pct,
+                is_custom_pricing=draft.is_custom_pricing,
+                payment_terms=draft.payment_terms,
+                credit_days=draft.credit_days,
+            ),
         }
 
     async def _handle_request_owner_approval(
@@ -298,6 +320,41 @@ class ToolRouter:
                 error_code="RESOURCE_OWNERSHIP_DENIED",
                 message="Draft does not belong to this active session.",
             )
+        active = session.active_draft
+        if (
+            validated.is_custom_pricing
+            or validated.custom_quoted_amount is not None
+            or validated.payment_terms == PaymentTerms.CREDIT_UDHAAR
+            or validated.credit_days > 0
+        ):
+            recalc = self._quoting.calculate_quote(
+                deity_name=active.deity_name,
+                size_inches=active.size_inches,
+                marble_type=active.marble_type,
+                rate_per_sqft=None,
+                slab_id=active.slab_id,
+                intricacy_tier=active.intricacy_tier,
+                discount_pct=validated.discount_pct or active.discount_pct,
+                custom_quoted_amount=(
+                    validated.custom_quoted_amount
+                    if validated.custom_quoted_amount is not None
+                    else (
+                        active.quoted_amount
+                        if validated.is_custom_pricing
+                        else active.custom_quoted_amount
+                    )
+                ),
+                payment_terms=(
+                    validated.payment_terms
+                    if validated.payment_terms != PaymentTerms.ADVANCE_ONLY
+                    else active.payment_terms
+                ),
+                credit_days=validated.credit_days or active.credit_days,
+                draft_id=active.draft_id,
+            )
+            recalc.base_amount = active.base_amount
+            session.set_draft(recalc)
+
         draft = session.begin_approval_window(self._policy.approval_timeout_seconds)
         self._schedule_approval_timeout(session=session, draft_id=draft.draft_id, emit=emit)
 
@@ -312,6 +369,10 @@ class ToolRouter:
                 "max_auto_discount_pct": self._policy.max_auto_discount_pct,
                 "margin_impact_inr": draft.margin_impact_inr,
                 "quoted_amount": draft.quoted_amount,
+                "is_custom_pricing": draft.is_custom_pricing,
+                "payment_terms": draft.payment_terms.value,
+                "credit_days": draft.credit_days,
+                "approval_reasons": draft.approval_reasons,
                 "timeout_seconds": self._policy.approval_timeout_seconds,
                 "quote_hash": draft.quote_hash,
                 "reason": validated.reason,
@@ -322,7 +383,15 @@ class ToolRouter:
             {
                 "tool_name": "request_owner_approval",
                 "status": "BLOCKED",
-                "summary": f"Waiting for Owner Approval ({draft.discount_pct:.1f}% discount)...",
+                "summary": (
+                    "Waiting for Owner Approval ("
+                    + (
+                        ", ".join(draft.approval_reasons)
+                        if draft.approval_reasons
+                        else f"{draft.discount_pct:.1f}% discount"
+                    )
+                    + ")..."
+                ),
             },
         )
         return {
@@ -330,10 +399,14 @@ class ToolRouter:
             "status": "PENDING_OWNER",
             "draft_id": draft.draft_id,
             "requested_discount_pct": draft.discount_pct,
+            "is_custom_pricing": draft.is_custom_pricing,
+            "payment_terms": draft.payment_terms.value,
+            "credit_days": draft.credit_days,
+            "approval_reasons": draft.approval_reasons,
             "margin_impact_inr": draft.margin_impact_inr,
             "instruction": (
-                "Ask the Shop Owner to confirm or reject this discount aloud, "
-                "or approve with the 4-digit PIN on screen."
+                "Ask the Shop Owner to confirm or reject this custom pricing / discount / "
+                "credit term aloud, or approve with the 4-digit PIN on screen."
             ),
         }
 
@@ -392,6 +465,10 @@ class ToolRouter:
             marble_type=draft.marble_type,
             quoted_amount=draft.quoted_amount,
             discount_pct=draft.discount_pct,
+            is_custom_pricing=draft.is_custom_pricing,
+            payment_terms=draft.payment_terms,
+            credit_days=draft.credit_days,
+            approval_reasons=draft.approval_reasons,
             approval_status=draft.approval_status,
             current_stage=CarvingStage.BLOCK_CUTTING,
             assigned_karigar=assigned_karigar,
@@ -435,6 +512,10 @@ class ToolRouter:
                 "base_amount": draft.base_amount,
                 "discount_pct": saved.discount_pct,
                 "quoted_amount": saved.quoted_amount,
+                "is_custom_pricing": saved.is_custom_pricing,
+                "payment_terms": saved.payment_terms.value,
+                "credit_days": saved.credit_days,
+                "approval_reasons": saved.approval_reasons,
                 "approval_status": saved.approval_status.value,
                 "customer_name": saved.customer_name,
                 "customer_phone": saved.customer_phone,

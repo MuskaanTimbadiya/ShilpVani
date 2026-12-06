@@ -75,6 +75,12 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
   }
 
   const isOwner = role === "SHOP_OWNER";
+  const hasCustomPricing = Boolean(gate.is_custom_pricing || gate.approval_reasons?.includes("CUSTOM_PRICING"));
+  const hasCredit = Boolean(
+    gate.payment_terms === "CREDIT_UDHAAR" ||
+      (gate.credit_days ?? 0) > 0 ||
+      gate.approval_reasons?.includes("CREDIT_UDHAAR")
+  );
   const progressPct = Math.max(
     0,
     Math.min(100, Math.round((remainingSec / Math.max(1, gate.timeout_seconds)) * 100))
@@ -126,7 +132,9 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
               id="owner-approval-title"
               className="mt-2 text-[18px] font-bold text-ink-primary"
             >
-              Owner Approval Required — Out-of-Policy Discount
+              {hasCustomPricing || hasCredit
+                ? "Owner Approval Required — Custom Pricing / Credit"
+                : "Owner Approval Required — Out-of-Policy Discount"}
             </h2>
           </div>
           <span className="tabular-nums-mono rounded-badge border border-status-warning/40 bg-[var(--status-warning-tint)] px-3 py-1 text-xs font-bold text-status-warning">
@@ -163,11 +171,25 @@ export function OwnerApprovalModal({ gate, role, onResolved }: OwnerApprovalModa
           <span className="tabular-nums-mono font-bold text-ink-primary">
             {formatInr(gate.quoted_amount)}
           </span>
+          {(hasCustomPricing || hasCredit) && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {hasCustomPricing ? (
+                <span className="rounded-badge border border-status-warning/40 bg-[var(--status-warning-tint)] px-2.5 py-0.5 text-[11px] font-semibold text-status-warning">
+                  Custom Rate Override
+                </span>
+              ) : null}
+              {hasCredit ? (
+                <span className="rounded-badge border border-status-warning/40 bg-[var(--status-warning-tint)] px-2.5 py-0.5 text-[11px] font-semibold text-status-warning">
+                  Credit / Udhaar ({gate.credit_days || 30} Days)
+                </span>
+              ) : null}
+            </div>
+          )}
         </div>
 
         <div className="mt-4">
           <p className="text-xs font-medium text-voice-live">
-            Waiting for Owner&apos;s spoken approval (&ldquo;Haan, approve kar do&rdquo;)...
+            Waiting for Owner&apos;s spoken approval (&ldquo;Haan, manzoor hai / approve kar do&rdquo;)...
           </p>
           <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-inset)]">
             <div

@@ -8,6 +8,7 @@ from backend.app.domain.models import (
     ApprovalDecision,
     ApprovalStatus,
     DomainError,
+    PaymentTerms,
     QuoteDraft,
     UserRole,
 )
@@ -92,9 +93,21 @@ class PolicyService:
     def approval_timeout_seconds(self) -> int:
         return self._approval_timeout_seconds
 
-    def requires_owner_approval(self, discount_pct: float) -> bool:
-        """Return True if requested discount exceeds standard auto-approval threshold."""
-        return discount_pct > self._max_auto_discount_pct
+    def requires_owner_approval(
+        self,
+        discount_pct: float,
+        *,
+        is_custom_pricing: bool = False,
+        payment_terms: PaymentTerms = PaymentTerms.ADVANCE_ONLY,
+        credit_days: int = 0,
+    ) -> bool:
+        """Return True if discount exceeds cap OR quote uses custom pricing or credit/udhaar."""
+        return bool(
+            discount_pct > self._max_auto_discount_pct
+            or is_custom_pricing
+            or payment_terms == PaymentTerms.CREDIT_UDHAAR
+            or credit_days > 0
+        )
 
     def authorize_pin_approval(
         self,
@@ -167,14 +180,34 @@ class PolicyService:
                 error_code="QUOTE_HASH_MISMATCH",
                 message="Quote parameters changed; fresh approval is required.",
             )
-        if self.requires_owner_approval(draft.discount_pct):
+        if self.requires_owner_approval(
+            draft.discount_pct,
+            is_custom_pricing=draft.is_custom_pricing,
+            payment_terms=draft.payment_terms,
+            credit_days=draft.credit_days,
+        ):
             if draft.approval_status != ApprovalStatus.OWNER_APPROVED:
+                triggers: list[str] = []
+                if draft.discount_pct > self._max_auto_discount_pct:
+                    triggers.append(
+                        f"discount {draft.discount_pct}% exceeds {self._max_auto_discount_pct}%"
+                    )
+                if draft.is_custom_pricing:
+                    triggers.append("custom pricing override")
+                if draft.payment_terms == PaymentTerms.CREDIT_UDHAAR or draft.credit_days > 0:
+                    label = (
+                        f"credit/udhaar ({draft.credit_days} days)"
+                        if draft.credit_days
+                        else "credit/udhaar"
+                    )
+                    triggers.append(label)
+                reason_text = ", ".join(triggers) or "policy restriction"
                 raise DomainError(
                     status_code=403,
                     error_code="POLICY_APPROVAL_REQUIRED",
                     message=(
-                        f"Discount {draft.discount_pct}% exceeds {self._max_auto_discount_pct}% "
-                        "and requires Shop Owner approval before finalizing."
+                        f"Order blocked ({reason_text}): Shop Owner approval is required "
+                        "before finalizing."
                     ),
                 )
         elif draft.approval_status == ApprovalStatus.REJECTED:

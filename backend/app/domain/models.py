@@ -171,6 +171,14 @@ class IntricacyTier(StrEnum):
     MASTERWORK = "MASTERWORK"
 
 
+class PaymentTerms(StrEnum):
+    """Commercial payment schedule for workshop orders."""
+
+    ADVANCE_ONLY = "ADVANCE_ONLY"
+    PARTIAL_ADVANCE = "PARTIAL_ADVANCE"
+    CREDIT_UDHAAR = "CREDIT_UDHAAR"
+
+
 class ApprovalDecision(StrEnum):
     """Manual fallback approval decision."""
 
@@ -260,6 +268,10 @@ class MoortiOrder(BaseModel):
     marble_type: str
     quoted_amount: float = Field(ge=0)
     discount_pct: float = Field(ge=0.0, le=100.0)
+    is_custom_pricing: bool = False
+    payment_terms: PaymentTerms = PaymentTerms.ADVANCE_ONLY
+    credit_days: int = Field(default=0, ge=0, le=180)
+    approval_reasons: list[str] = Field(default_factory=list)
     approval_status: ApprovalStatus
     current_stage: CarvingStage
     assigned_karigar: str
@@ -313,6 +325,11 @@ class QuoteDraft(BaseModel):
     discount_pct: float = Field(ge=0.0, le=100.0)
     quoted_amount: float = Field(ge=0)
     margin_impact_inr: float = Field(ge=0)
+    is_custom_pricing: bool = False
+    custom_quoted_amount: float | None = Field(default=None, ge=0)
+    payment_terms: PaymentTerms = PaymentTerms.ADVANCE_ONLY
+    credit_days: int = Field(default=0, ge=0, le=180)
+    approval_reasons: list[str] = Field(default_factory=list)
     approval_status: ApprovalStatus
     quote_hash: str
     customer_name: str | None = None
@@ -552,6 +569,9 @@ class CalculateMoortiQuoteArgs(StrictRequestModel):
     marble_type: StrictStr
     intricacy_tier: IntricacyTier = IntricacyTier.STANDARD
     discount_pct: FiniteFloat = Field(default=0.0, ge=0.0, le=100.0)
+    custom_quoted_amount: FiniteFloat | None = Field(default=None, gt=0, le=50_000_000)
+    payment_terms: PaymentTerms = PaymentTerms.ADVANCE_ONLY
+    credit_days: StrictInt = Field(default=0, ge=0, le=180)
 
     @field_validator("deity_name")
     @classmethod
@@ -568,8 +588,12 @@ class RequestOwnerApprovalArgs(StrictRequestModel):
     """Strict tool argument schema for request_owner_approval."""
 
     draft_id: StrictStr | None = None
-    discount_pct: FiniteFloat = Field(ge=0.0, le=100.0)
-    reason: StrictStr = "Customer requested higher discount."
+    discount_pct: FiniteFloat = Field(default=0.0, ge=0.0, le=100.0)
+    is_custom_pricing: StrictBool = False
+    custom_quoted_amount: FiniteFloat | None = Field(default=None, gt=0, le=50_000_000)
+    payment_terms: PaymentTerms = PaymentTerms.ADVANCE_ONLY
+    credit_days: StrictInt = Field(default=0, ge=0, le=180)
+    reason: StrictStr = "Customer requested custom pricing, higher discount, or credit terms."
 
     @field_validator("draft_id")
     @classmethod

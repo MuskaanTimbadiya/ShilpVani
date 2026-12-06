@@ -60,6 +60,24 @@ def get_live_tool_declarations() -> list[types.FunctionDeclaration]:
                         type=types.Type.NUMBER,
                         description="Requested discount percentage between 0 and 100.",
                     ),
+                    "custom_quoted_amount": types.Schema(
+                        type=types.Type.NUMBER,
+                        description=(
+                            "Optional custom final INR price agreed with customer that overrides "
+                            "standard catalog rate (requires Owner approval)."
+                        ),
+                    ),
+                    "payment_terms": types.Schema(
+                        type=types.Type.STRING,
+                        description=(
+                            "ADVANCE_ONLY (default), PARTIAL_ADVANCE, or CREDIT_UDHAAR "
+                            "(deferred khata/udhaar balance requires Owner approval)."
+                        ),
+                    ),
+                    "credit_days": types.Schema(
+                        type=types.Type.INTEGER,
+                        description="Credit / udhaar repayment window in days (1-180).",
+                    ),
                 },
                 required=["deity_name", "size_inches", "marble_type"],
             ),
@@ -67,8 +85,8 @@ def get_live_tool_declarations() -> list[types.FunctionDeclaration]:
         types.FunctionDeclaration(
             name="request_owner_approval",
             description=(
-                "Trigger the blocking Shop Owner approval gate when discount_pct exceeds "
-                "the shop's auto-approval threshold."
+                "Trigger the blocking Shop Owner approval gate when discount exceeds cap, "
+                "custom pricing is set, or credit/udhaar payment terms are requested."
             ),
             behavior=types.Behavior.BLOCKING,
             parameters=types.Schema(
@@ -82,12 +100,29 @@ def get_live_tool_declarations() -> list[types.FunctionDeclaration]:
                         type=types.Type.NUMBER,
                         description="Requested discount percentage requiring owner approval.",
                     ),
+                    "is_custom_pricing": types.Schema(
+                        type=types.Type.BOOLEAN,
+                        description="True when requesting an off-catalog custom final INR quote.",
+                    ),
+                    "custom_quoted_amount": types.Schema(
+                        type=types.Type.NUMBER,
+                        description="Requested custom final INR amount.",
+                    ),
+                    "payment_terms": types.Schema(
+                        type=types.Type.STRING,
+                        description="ADVANCE_ONLY, PARTIAL_ADVANCE, or CREDIT_UDHAAR.",
+                    ),
+                    "credit_days": types.Schema(
+                        type=types.Type.INTEGER,
+                        description="Requested credit/udhaar term in days.",
+                    ),
                     "reason": types.Schema(
                         type=types.Type.STRING,
-                        description="Short customer negotiation reason.",
+                        description=(
+                            "Short negotiation reason (discount, custom price, or credit)."
+                        ),
                     ),
                 },
-                required=["discount_pct"],
             ),
         ),
         types.FunctionDeclaration(

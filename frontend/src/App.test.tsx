@@ -161,6 +161,9 @@ describe("Phase 1 & Auth Foundation", () => {
     expect(screen.getByText("Slabs allocated")).toBeInTheDocument();
     expect(screen.getByText("Approval rate")).toBeInTheDocument();
     expect(screen.getByText("Marble order mix")).toBeInTheDocument();
+    expect(screen.getByText("Unit-Economics ROI & 85 dB Grinder Proof")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Monthly orders volume"), { target: { value: "40" } });
+    expect(screen.getByText("40 commissions")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Open orders/i }));
     await waitFor(() => {

@@ -250,6 +250,8 @@ function ShilpVaniConsole({
             .start({
               onAudioChunk: (pcm) => ws.sendAudio(pcm),
               onRms: (rms) => dispatch({ type: "SET_MIC_RMS", rms }),
+              onAcousticTelemetry: (telemetry) =>
+                dispatch({ type: "SET_ACOUSTIC_TELEMETRY", telemetry }),
             })
             .catch((err: unknown) => {
               if (err instanceof MicPermissionDeniedError) {
@@ -689,6 +691,8 @@ function ShilpVaniConsole({
                   slabs: state.slabs,
                   session: state.session,
                   health: state.health,
+                  lastLatencyMs: state.lastLatencyMs,
+                  acousticTelemetry: state.acousticTelemetry,
                   onSelectOrder: (order) => void handleSelectOrder(order),
                 }}
               />
