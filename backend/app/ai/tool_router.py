@@ -288,14 +288,48 @@ class ToolRouter:
                 ),
             },
         )
+        requires_gate = self._policy.requires_owner_approval(
+            draft.discount_pct,
+            is_custom_pricing=draft.is_custom_pricing,
+            payment_terms=draft.payment_terms,
+            credit_days=draft.credit_days,
+        )
+        if requires_gate:
+            draft = session.begin_approval_window(self._policy.approval_timeout_seconds)
+            self._schedule_approval_timeout(session=session, draft_id=draft.draft_id, emit=emit)
+            await emit(
+                "APPROVAL_REQUIRED",
+                {
+                    "draft_id": draft.draft_id,
+                    "deity_name": draft.deity_name,
+                    "size_inches": draft.size_inches,
+                    "marble_type": draft.marble_type,
+                    "requested_discount_pct": draft.discount_pct,
+                    "max_auto_discount_pct": self._policy.max_auto_discount_pct,
+                    "margin_impact_inr": draft.margin_impact_inr,
+                    "quoted_amount": draft.quoted_amount,
+                    "is_custom_pricing": draft.is_custom_pricing,
+                    "payment_terms": draft.payment_terms.value,
+                    "credit_days": draft.credit_days,
+                    "approval_reasons": draft.approval_reasons,
+                    "timeout_seconds": self._policy.approval_timeout_seconds,
+                    "quote_hash": draft.quote_hash,
+                    "reason": ", ".join(draft.approval_reasons) or "Owner authorization required.",
+                },
+            )
         return {
             "ok": True,
             **draft.model_dump(),
-            "requires_owner_approval": self._policy.requires_owner_approval(
-                draft.discount_pct,
-                is_custom_pricing=draft.is_custom_pricing,
-                payment_terms=draft.payment_terms,
-                credit_days=draft.credit_days,
+            "requires_owner_approval": requires_gate,
+            **(
+                {
+                    "instruction": (
+                        "Owner Approval Gate is now OPEN on screen. Ask the Shop Owner aloud to "
+                        "confirm ('Haan, manzoor hai') or reject this custom price/credit/discount."
+                    )
+                }
+                if requires_gate
+                else {}
             ),
         }
 

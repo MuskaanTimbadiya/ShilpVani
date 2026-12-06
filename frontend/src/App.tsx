@@ -125,6 +125,9 @@ function ShilpVaniConsole({
   const wsRef = useRef<LiveWsClient | null>(null);
   const micRef = useRef<MicCapture | null>(null);
   const playerRef = useRef<PcmPlayer | null>(null);
+  const pendingPromptRef = useRef<string | null>(null);
+  const activeVoiceModelRef = useRef<string | null>(null);
+  const receivedPcmThisTurnRef = useRef<boolean>(false);
 
   const hydrateWorkspace = useCallback(async () => {
     dispatch({ type: "HYDRATE_LOADING" });
@@ -228,6 +231,7 @@ function ShilpVaniConsole({
         dispatch({ type: "SET_AUDIO_ACTIVITY", activity: isSpeaking ? "SPEAKING" : "LISTENING" });
       },
     });
+    player.warmUp();
     playerRef.current = player;
 
     const mic = new MicCapture();
@@ -241,11 +245,32 @@ function ShilpVaniConsole({
         });
       },
       onServerEvent: (envelope) => {
-        if (envelope.type === "AUDIO_INTERRUPTED") {
+        if (envelope.type === "AUDIO_INTERRUPTED" || envelope.type === "interrupted") {
+          receivedPcmThisTurnRef.current = false;
           player.flush();
         }
-        dispatch({ type: "WS_EVENT", envelope });
         if (envelope.type === "SESSION_READY") {
+          activeVoiceModelRef.current = envelope.payload.model_active
+            ? String(envelope.payload.model_active)
+            : null;
+          receivedPcmThisTurnRef.current = false;
+        }
+        dispatch({ type: "WS_EVENT", envelope });
+        if (envelope.type === "TRANSCRIPT_FINAL" && envelope.payload.speaker === "ASSISTANT") {
+          if (
+            activeVoiceModelRef.current === "local-workshop-voice" ||
+            !receivedPcmThisTurnRef.current
+          ) {
+            player.speakText(String(envelope.payload.text ?? ""));
+          }
+          receivedPcmThisTurnRef.current = false;
+        }
+        if (envelope.type === "SESSION_READY") {
+          if (pendingPromptRef.current) {
+            const queued = pendingPromptRef.current;
+            pendingPromptRef.current = null;
+            ws.sendEvent("TEXT_PROMPT", { text: queued });
+          }
           void mic
             .start({
               onAudioChunk: (pcm) => ws.sendAudio(pcm),
@@ -258,15 +283,17 @@ function ShilpVaniConsole({
                 dispatch({ type: "SET_VOICE_STATUS", status: "MIC_DENIED" });
                 dispatch({ type: "SET_VOICE_ERROR", message: err.message });
               } else {
+                // Keep WebSocket + spoken AI audio active even if no hardware mic is present.
                 dispatch({
                   type: "SET_VOICE_ERROR",
-                  message: err instanceof Error ? err.message : "Microphone capture failed.",
+                  message: err instanceof Error ? err.message : "Microphone unavailable; text+voice reply active.",
                 });
               }
             });
         }
       },
       onAudioData: (buffer) => {
+        receivedPcmThisTurnRef.current = true;
         player.enqueuePcm(buffer);
       },
       onReconnecting: (attempt) => {
@@ -389,12 +416,18 @@ function ShilpVaniConsole({
   }
 
   function handleSamplePrompt(promptText: string) {
+    playerRef.current?.warmUp();
     const sent = wsRef.current?.sendEvent("TEXT_PROMPT", { text: promptText });
     if (!sent) {
-      dispatch({
-        type: "SET_VOICE_ERROR",
-        message: `Click "Start Live Session" to send or speak: "${promptText}"`,
-      });
+      if (!state.session) {
+        dispatch({
+          type: "SET_VOICE_ERROR",
+          message: `Start an operational session first to send: "${promptText}"`,
+        });
+        return;
+      }
+      pendingPromptRef.current = promptText;
+      void startVoicePipeline();
     }
   }
 
@@ -572,6 +605,7 @@ function ShilpVaniConsole({
           <TranscriptStream
             items={state.transcript}
             onSelectSamplePrompt={handleSamplePrompt}
+            onSendCommand={handleSamplePrompt}
           />
         </section>
 

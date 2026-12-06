@@ -41,6 +41,7 @@ export interface ConsoleState {
   aiRms: number;
   lastLatencyMs: number | null;
   acousticTelemetry: AcousticTelemetry | null;
+  voiceModelActive: string | null;
   reconnectAttempt: number;
   voiceError: string | null;
 
@@ -78,6 +79,7 @@ export const initialConsoleState: ConsoleState = {
   aiRms: 0,
   lastLatencyMs: null,
   acousticTelemetry: null,
+  voiceModelActive: null,
   reconnectAttempt: 0,
   voiceError: null,
 
@@ -363,6 +365,7 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
             ...state,
             voiceStatus: "READY",
             audioActivity: "LISTENING",
+            voiceModelActive: payload.model_active ? String(payload.model_active) : null,
             reconnectAttempt: 0,
             voiceError: null,
           };

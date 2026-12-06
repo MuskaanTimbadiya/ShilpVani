@@ -37,6 +37,8 @@ class Settings(BaseSettings):
         "gemini-live-2.5-flash-native-audio,"
         "gemini-live-2.5-flash-preview-native-audio-09-2025"
     )
+    gemini_voice_name: str = "Puck"
+    enable_local_voice_fallback: bool = False
 
     # Database configuration
     database_url: str = "sqlite+aiosqlite:///./data/shilpvani.db"
@@ -106,6 +108,8 @@ class Settings(BaseSettings):
             self.session_secret = secrets.token_hex(32)
         elif self.app_env == "production" and len(cleaned) < 16:
             raise ValueError("SESSION_SECRET must be at least 16 characters in production.")
+        if self.app_env == "production":
+            self.enable_local_voice_fallback = False
         return self
 
     @field_validator("allowed_origins")

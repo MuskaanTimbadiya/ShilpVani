@@ -252,3 +252,96 @@ def test_custom_pricing_and_credit_require_spoken_owner_approval(tmp_path: Path)
     import asyncio
 
     asyncio.run(_check_db_trigger())
+
+
+def test_live_voice_speech_config_and_local_voice_response_fallback(tmp_path: Path) -> None:
+    """Verify Puck speech_config and dev local voice fallback returning audio + Hinglish reply."""
+    from backend.app.ai.gemini_client import build_live_connect_config
+    from backend.app.domain.models import DomainError
+
+    cfg = build_live_connect_config(Settings(gemini_voice_name="Puck"))
+    assert cfg.speech_config is not None
+    assert cfg.speech_config.voice_config is not None
+    assert cfg.speech_config.voice_config.prebuilt_voice_config is not None
+    assert cfg.speech_config.voice_config.prebuilt_voice_config.voice_name == "Puck"
+
+    settings = Settings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'local_voice.db'}",
+        owner_pin_hash=hash_owner_pin("4829", iterations=15_000),
+        google_cloud_project="shilpvani",
+        enable_local_voice_fallback=True,
+    )
+    app = create_app(settings)
+
+    @asynccontextmanager
+    async def _no_adc_connector(_settings: Settings):
+        raise DomainError(
+            status_code=503,
+            error_code="VERTEX_CREDENTIALS_MISSING",
+            message="ADC missing",
+        )
+        yield  # pragma: no cover
+
+    with TestClient(app) as client:
+        app.state.live_connector = _no_adc_connector
+        tok = client.post("/api/v1/auth/session", json={"role": "SALESPERSON"}).json()[
+            "session_token"
+        ]
+        saw_pcm_audio = False
+        saw_assistant_reply = False
+        saw_approval_gate = False
+        saw_voice_unlock = False
+
+        with client.websocket_connect(f"/ws/live?token={tok}") as ws:
+            ws.send_json({"type": "SESSION_START", "payload": {}})
+            # Send Hinglish/Marwari quote + custom rate + udhaar command
+            ws.send_json(
+                {
+                    "type": "TEXT_PROMPT",
+                    "payload": {
+                        "text": (
+                            "24-inch Albeta, nahi dhai foot Dungri Radha-Krishna "
+                            "custom rate ₹72,000 aur 30 din udhaar batao"
+                        )
+                    },
+                }
+            )
+            for _ in range(30):
+                msg = ws.receive()
+                if msg.get("bytes"):
+                    saw_pcm_audio = True
+                elif msg.get("text"):
+                    import json
+
+                    ev = json.loads(msg["text"])
+                    if ev["type"] == "APPROVAL_REQUIRED":
+                        saw_approval_gate = True
+                    if (
+                        ev["type"] == "TRANSCRIPT_FINAL"
+                        and ev["payload"].get("speaker") == "ASSISTANT"
+                        and "72,000" in ev["payload"].get("text", "")
+                    ):
+                        saw_assistant_reply = True
+                        break
+
+            # Now confirm via spoken owner approval and confirm unlock
+            ws.send_json({"type": "TEXT_PROMPT", "payload": {"text": "Haan, manzoor hai"}})
+            for _ in range(20):
+                msg = ws.receive()
+                if msg.get("text"):
+                    import json
+
+                    ev = json.loads(msg["text"])
+                    if (
+                        ev["type"] == "APPROVAL_RESOLVED"
+                        and ev["payload"].get("approval_status") == "OWNER_APPROVED"
+                    ):
+                        saw_voice_unlock = True
+                        break
+
+            ws.send_json({"type": "SESSION_STOP", "payload": {}})
+
+        assert saw_pcm_audio is True
+        assert saw_approval_gate is True
+        assert saw_assistant_reply is True
+        assert saw_voice_unlock is True

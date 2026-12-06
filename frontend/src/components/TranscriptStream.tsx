@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Send } from "lucide-react";
 import type { TranscriptItem } from "../types/contracts";
 import { ToolExecutionPill } from "./ToolExecutionPill";
 
 interface TranscriptStreamProps {
   items: TranscriptItem[];
   onSelectSamplePrompt: (prompt: string) => void;
+  onSendCommand?: (text: string) => void;
 }
 
 export const HINGLISH_SAMPLE_PROMPTS = [
@@ -13,10 +15,15 @@ export const HINGLISH_SAMPLE_PROMPTS = [
   "Makrana Albeta mein dedh foot aur teen foot ke kitne slabs available hain?",
 ] as const;
 
-/** Real-time Hinglish conversation stream with 3 clickable empty-state prompts. */
-export function TranscriptStream({ items, onSelectSamplePrompt }: TranscriptStreamProps) {
+/** Real-time Hinglish conversation stream with clickable prompts and voice/text command bar. */
+export function TranscriptStream({
+  items,
+  onSelectSamplePrompt,
+  onSendCommand,
+}: TranscriptStreamProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [draftCommand, setDraftCommand] = useState("");
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -41,6 +48,18 @@ export function TranscriptStream({ items, onSelectSamplePrompt }: TranscriptStre
       el.scrollTop = el.scrollHeight;
       setShowJumpLatest(false);
     }
+  }
+
+  function handleCommandSubmit(e: FormEvent) {
+    e.preventDefault();
+    const cleaned = draftCommand.trim();
+    if (!cleaned) return;
+    if (onSendCommand) {
+      onSendCommand(cleaned);
+    } else {
+      onSelectSamplePrompt(cleaned);
+    }
+    setDraftCommand("");
   }
 
   return (
@@ -111,11 +130,37 @@ export function TranscriptStream({ items, onSelectSamplePrompt }: TranscriptStre
         <button
           type="button"
           onClick={jumpToLatest}
-          className="absolute bottom-3 right-3 rounded-badge bg-corbel-pill px-3.5 py-1.5 text-xs font-semibold text-corbel-onPill shadow-lg transition-opacity hover:opacity-90"
+          className="absolute bottom-16 right-3 rounded-badge bg-corbel-pill px-3.5 py-1.5 text-xs font-semibold text-corbel-onPill shadow-lg transition-opacity hover:opacity-90"
         >
           Jump to latest
         </button>
       ) : null}
+
+      <form
+        onSubmit={handleCommandSubmit}
+        className="flex items-center gap-2 border-t border-border-subtle px-3 py-2.5"
+      >
+        <label htmlFor="voice-command-input" className="sr-only">
+          Hinglish or Marwari command
+        </label>
+        <input
+          id="voice-command-input"
+          type="text"
+          maxLength={480}
+          value={draftCommand}
+          onChange={(e) => setDraftCommand(e.target.value)}
+          placeholder="Type Hinglish/Marwari command or 'Haan approve kar do'..."
+          className="h-9 min-w-0 flex-1 rounded-badge border border-border-subtle bg-[var(--surface-control)] px-3.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-border-strong focus:outline-none"
+        />
+        <button
+          type="submit"
+          aria-label="Send command"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-badge bg-corbel-pill px-3.5 text-xs font-semibold text-corbel-onPill shadow-sm hover:opacity-90"
+        >
+          <Send className="h-3.5 w-3.5" aria-hidden="true" />
+          Send
+        </button>
+      </form>
     </div>
   );
 }

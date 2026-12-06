@@ -81,10 +81,16 @@ def is_recoverable_genai_error(exc: Exception) -> bool:
 
 
 def build_live_connect_config(settings: Settings) -> types.LiveConnectConfig:
-    """Build LiveConnectConfig with Hinglish instructions, VAD, and the 5 workshop tools."""
+    """Build LiveConnectConfig with Hinglish instructions, speech voice, VAD, and tools."""
+    voice_name = settings.gemini_voice_name.strip() or "Puck"
     return types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
         system_instruction=build_system_instruction(settings.max_auto_discount_pct),
+        speech_config=types.SpeechConfig(
+            voice_config=types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+            )
+        ),
         tools=[types.Tool(function_declarations=get_live_tool_declarations())],
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),

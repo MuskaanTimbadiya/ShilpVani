@@ -15,6 +15,7 @@ from google.genai import types
 from pydantic import ValidationError
 
 from backend.app.ai.gemini_client import connect_live_session_with_fallback
+from backend.app.ai.local_voice import connect_local_workshop_voice_session
 from backend.app.ai.tool_router import ToolRouter
 from backend.app.api.deps import BEARER_TOKEN_RE, SESSION_COOKIE_NAME
 from backend.app.config import Settings
@@ -153,10 +154,17 @@ async def _maybe_resolve_spoken_approval(
     ):
         return
 
+    active_clause = resolve_mid_sentence_corrections(transcript_text).active_clause
+    target_text = (
+        active_clause
+        if REJECTION_PHRASE_RE.search(active_clause) or APPROVAL_PHRASE_RE.search(active_clause)
+        else transcript_text
+    )
+
     approved: bool | None = None
-    if REJECTION_PHRASE_RE.search(transcript_text):
+    if REJECTION_PHRASE_RE.search(target_text):
         approved = False
-    elif APPROVAL_PHRASE_RE.search(transcript_text):
+    elif APPROVAL_PHRASE_RE.search(target_text):
         approved = True
 
     if approved is None:
@@ -251,102 +259,150 @@ async def live_voice_relay(websocket: WebSocket) -> None:
         nonlocal last_turn_start_perf
         current_turn_id = f"TRN-{uuid.uuid4().hex[:8]}"
         turn_interrupted = False
+        user_tx_buf = ""
+        assistant_tx_buf = ""
 
         try:
-            async for message in active_live.receive():
-                server_content = getattr(message, "server_content", None)
-                if server_content is not None:
-                    if getattr(server_content, "interrupted", False):
-                        turn_interrupted = True
-                        await emit(
-                            "AUDIO_INTERRUPTED",
-                            {"reason": "BARGE_IN", "turn_id": current_turn_id},
-                        )
+            while True:
+                received_any = False
+                async for message in active_live.receive():
+                    received_any = True
+                    server_content = getattr(message, "server_content", None)
+                    if server_content is not None:
+                        if getattr(server_content, "interrupted", False):
+                            turn_interrupted = True
+                            await emit(
+                                "AUDIO_INTERRUPTED",
+                                {"reason": "BARGE_IN", "turn_id": current_turn_id},
+                            )
 
-                    in_tx = getattr(server_content, "input_transcription", None)
-                    if in_tx and getattr(in_tx, "text", None):
-                        text_val = str(in_tx.text)
-                        is_final = bool(getattr(in_tx, "finished", False))
-                        parsed_corr = (
-                            resolve_mid_sentence_corrections(text_val) if is_final else None
-                        )
-                        payload_tx: dict[str, Any] = {
-                            "speaker": "USER",
-                            "text": text_val,
-                            "turn_id": current_turn_id,
-                            "interrupted": False,
-                        }
-                        if parsed_corr and parsed_corr.corrected_from_clauses:
-                            payload_tx["correction_detected"] = True
-                            payload_tx["active_clause"] = parsed_corr.active_clause
-                        await emit_with_latency(
-                            "TRANSCRIPT_FINAL" if is_final else "TRANSCRIPT_PARTIAL",
-                            payload_tx,
-                        )
-                        await _maybe_resolve_spoken_approval(
-                            transcript_text=text_val,
-                            session=session,
-                            tool_router=tool_router,
-                            emit=emit_with_latency,
-                        )
-
-                    out_tx = getattr(server_content, "output_transcription", None)
-                    if out_tx and getattr(out_tx, "text", None):
-                        is_final = bool(getattr(out_tx, "finished", False))
-                        await emit(
-                            "TRANSCRIPT_FINAL" if is_final else "TRANSCRIPT_PARTIAL",
-                            {
-                                "speaker": "ASSISTANT",
-                                "text": str(out_tx.text),
+                        in_tx = getattr(server_content, "input_transcription", None)
+                        if in_tx and getattr(in_tx, "text", None):
+                            chunk = str(in_tx.text)
+                            if user_tx_buf and chunk.startswith(user_tx_buf):
+                                user_tx_buf = chunk
+                            else:
+                                user_tx_buf += chunk
+                            is_final = bool(getattr(in_tx, "finished", False))
+                            parsed_corr = (
+                                resolve_mid_sentence_corrections(user_tx_buf)
+                                if is_final
+                                else None
+                            )
+                            payload_tx: dict[str, Any] = {
+                                "speaker": "USER",
+                                "text": user_tx_buf,
                                 "turn_id": current_turn_id,
-                                "interrupted": turn_interrupted,
-                            },
-                        )
+                                "interrupted": False,
+                            }
+                            if parsed_corr and parsed_corr.corrected_from_clauses:
+                                payload_tx["correction_detected"] = True
+                                payload_tx["active_clause"] = parsed_corr.active_clause
+                            await emit_with_latency(
+                                "TRANSCRIPT_FINAL" if is_final else "TRANSCRIPT_PARTIAL",
+                                payload_tx,
+                            )
+                            await _maybe_resolve_spoken_approval(
+                                transcript_text=user_tx_buf,
+                                session=session,
+                                tool_router=tool_router,
+                                emit=emit_with_latency,
+                            )
+                            if is_final:
+                                user_tx_buf = ""
 
-                    model_turn = getattr(server_content, "model_turn", None)
-                    if model_turn and not turn_interrupted:
-                        for part in getattr(model_turn, "parts", []) or []:
-                            inline = getattr(part, "inline_data", None)
-                            if inline and getattr(inline, "data", None):
-                                async with send_lock:
-                                    await websocket.send_bytes(bytes(inline.data))
-                            elif getattr(part, "text", None):
-                                await emit(
-                                    "TRANSCRIPT_PARTIAL",
+                        out_tx = getattr(server_content, "output_transcription", None)
+                        if out_tx and getattr(out_tx, "text", None):
+                            chunk = str(out_tx.text)
+                            if assistant_tx_buf and chunk.startswith(assistant_tx_buf):
+                                assistant_tx_buf = chunk
+                            else:
+                                assistant_tx_buf += chunk
+                            is_final = bool(getattr(out_tx, "finished", False))
+                            await emit_with_latency(
+                                "TRANSCRIPT_FINAL" if is_final else "TRANSCRIPT_PARTIAL",
+                                {
+                                    "speaker": "ASSISTANT",
+                                    "text": assistant_tx_buf,
+                                    "turn_id": current_turn_id,
+                                    "interrupted": turn_interrupted,
+                                },
+                            )
+                            if is_final:
+                                assistant_tx_buf = ""
+
+                        model_turn = getattr(server_content, "model_turn", None)
+                        if model_turn and not turn_interrupted:
+                            for part in getattr(model_turn, "parts", []) or []:
+                                inline = getattr(part, "inline_data", None)
+                                if inline and getattr(inline, "data", None):
+                                    async with send_lock:
+                                        await websocket.send_bytes(bytes(inline.data))
+                                elif getattr(part, "text", None):
+                                    chunk = str(part.text)
+                                    if assistant_tx_buf and chunk.startswith(assistant_tx_buf):
+                                        assistant_tx_buf = chunk
+                                    else:
+                                        assistant_tx_buf += chunk
+                                    await emit_with_latency(
+                                        "TRANSCRIPT_PARTIAL",
+                                        {
+                                            "speaker": "ASSISTANT",
+                                            "text": assistant_tx_buf,
+                                            "turn_id": current_turn_id,
+                                            "interrupted": False,
+                                        },
+                                    )
+
+                        if getattr(server_content, "turn_complete", False):
+                            if assistant_tx_buf:
+                                await emit_with_latency(
+                                    "TRANSCRIPT_FINAL",
                                     {
                                         "speaker": "ASSISTANT",
-                                        "text": str(part.text),
+                                        "text": assistant_tx_buf,
                                         "turn_id": current_turn_id,
-                                        "interrupted": False,
+                                        "interrupted": turn_interrupted,
                                     },
                                 )
+                            current_turn_id = f"TRN-{uuid.uuid4().hex[:8]}"
+                            turn_interrupted = False
+                            user_tx_buf = ""
+                            assistant_tx_buf = ""
+                            last_turn_start_perf = None
 
-                    if getattr(server_content, "turn_complete", False):
-                        current_turn_id = f"TRN-{uuid.uuid4().hex[:8]}"
-                        turn_interrupted = False
-                        last_turn_start_perf = None
-
-                tool_call = getattr(message, "tool_call", None)
-                if tool_call and getattr(tool_call, "function_calls", None):
-                    responses: list[types.FunctionResponse] = []
-                    for fn_call in tool_call.function_calls:
-                        fn_name = str(getattr(fn_call, "name", ""))
-                        fn_args = dict(getattr(fn_call, "args", {}) or {})
-                        fn_id = getattr(fn_call, "id", None)
-                        result = await tool_router.execute_tool(
-                            name=fn_name,
-                            args=fn_args,
-                            session=session,
-                            emit=emit_with_latency,
-                        )
-                        responses.append(
-                            types.FunctionResponse(
-                                id=fn_id,
+                    tool_call = getattr(message, "tool_call", None)
+                    if tool_call and getattr(tool_call, "function_calls", None):
+                        responses: list[types.FunctionResponse] = []
+                        for fn_call in tool_call.function_calls:
+                            fn_name = str(getattr(fn_call, "name", ""))
+                            fn_args = dict(getattr(fn_call, "args", {}) or {})
+                            fn_id = getattr(fn_call, "id", None)
+                            result = await tool_router.execute_tool(
                                 name=fn_name,
-                                response=result,
+                                args=fn_args,
+                                session=session,
+                                emit=emit_with_latency,
                             )
-                        )
-                    await active_live.send_tool_response(function_responses=responses)
+                            is_non_blocking = fn_name in (
+                                "check_slab_inventory",
+                                "calculate_moorti_quote",
+                            )
+                            fr_kwargs: dict[str, Any] = {
+                                "id": fn_id,
+                                "name": fn_name,
+                                "response": result,
+                            }
+                            if is_non_blocking and hasattr(
+                                types, "FunctionResponseScheduling"
+                            ):
+                                fr_kwargs["scheduling"] = (
+                                    types.FunctionResponseScheduling.INTERRUPT
+                                )
+                            responses.append(types.FunctionResponse(**fr_kwargs))
+                        await active_live.send_tool_response(function_responses=responses)
+                if not received_any:
+                    break
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -519,17 +575,35 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     live_ctx = live_connector(settings)
                     live_session, active_model = await live_ctx.__aenter__()
                 except DomainError as exc:
-                    live_ctx = None
-                    live_session = None
-                    await emit(
-                        "ERROR",
-                        {
-                            "error_code": exc.error_code,
-                            "message": exc.message,
-                            "retryable": exc.retryable,
-                        },
-                    )
-                    continue
+                    if (
+                        exc.error_code
+                        in (
+                            "VERTEX_CREDENTIALS_MISSING",
+                            "AI_ENGINE_UNAVAILABLE",
+                            "VERTEX_ACCESS_DENIED",
+                        )
+                        and settings.enable_local_voice_fallback
+                        and settings.app_env != "production"
+                    ):
+                        logger.warning(
+                            "Vertex AI Live unavailable locally (%s); "
+                            "engaging local workshop voice fallback",
+                            exc.error_code,
+                        )
+                        live_ctx = connect_local_workshop_voice_session(settings)
+                        live_session, active_model = await live_ctx.__aenter__()
+                    else:
+                        live_ctx = None
+                        live_session = None
+                        await emit(
+                            "ERROR",
+                            {
+                                "error_code": exc.error_code,
+                                "message": exc.message,
+                                "retryable": exc.retryable,
+                            },
+                        )
+                        continue
 
                 downlink_task = asyncio.create_task(run_downlink_pump(live_session))
                 await emit(
@@ -576,7 +650,16 @@ async def live_voice_relay(websocket: WebSocket) -> None:
                     continue
                 try:
                     last_turn_start_perf = time.perf_counter()
-                    await live_session.send_realtime_input(text=validated_payload.text)
+                    if hasattr(live_session, "send_client_content"):
+                        await live_session.send_client_content(
+                            turns=types.Content(
+                                role="user",
+                                parts=[types.Part(text=validated_payload.text)],
+                            ),
+                            turn_complete=True,
+                        )
+                    else:
+                        await live_session.send_realtime_input(text=validated_payload.text)
                 except Exception:
                     logger.exception(
                         "Gemini Live text prompt failed session=%s",
